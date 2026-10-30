@@ -166,11 +166,21 @@ namespace VhdAttachService {
 
         private static void ReceivedWriteContextMenuVhdSettings(TinyPacket packet) {
             try {
-                ServiceSettings.ContextMenuVhdOpen = bool.Parse(packet["Open"]);
-                ServiceSettings.ContextMenuVhdAttach = bool.Parse(packet["Attach"]);
-                ServiceSettings.ContextMenuVhdAttachReadOnly = bool.Parse(packet["AttachReadOnly"]);
-                ServiceSettings.ContextMenuVhdDetach = bool.Parse(packet["Detach"]);
-                ServiceSettings.ContextMenuVhdDetachDrive = bool.Parse(packet["DetachDrive"]);
+                var action = packet["DefaultAction"] == null ? ServiceSettings.DefaultVhdAction
+                    : ServiceSettings.ParseDefaultExplorerAction(packet["DefaultAction"], iso: false);
+                var open = bool.Parse(packet["Open"]);
+                var attach = bool.Parse(packet["Attach"]);
+                var attachReadOnly = bool.Parse(packet["AttachReadOnly"]);
+                var detach = bool.Parse(packet["Detach"]);
+                var detachDrive = bool.Parse(packet["DetachDrive"]);
+                var maintain = packet["Maintain"] == null ? ServiceSettings.ContextMenuVhdMaintain : bool.Parse(packet["Maintain"]);
+                ServiceSettings.ContextMenuVhdOpen = open || action == ExplorerDefaultAction.Open;
+                ServiceSettings.ContextMenuVhdAttach = attach || action == ExplorerDefaultAction.Attach;
+                ServiceSettings.ContextMenuVhdAttachReadOnly = attachReadOnly || action == ExplorerDefaultAction.AttachReadOnly;
+                ServiceSettings.ContextMenuVhdDetach = detach;
+                ServiceSettings.ContextMenuVhdDetachDrive = detachDrive;
+                ServiceSettings.ContextMenuVhdMaintain = maintain || action == ExplorerDefaultAction.Maintain;
+                ServiceSettings.DefaultVhdAction = action;
             } catch (Exception ex) {
                 Medo.Diagnostics.ErrorReport.SaveToTemp(ex);
                 throw new InvalidOperationException("Settings cannot be written.", ex);
@@ -179,9 +189,15 @@ namespace VhdAttachService {
 
         private static void ReceivedWriteContextMenuIsoSettings(TinyPacket packet) {
             try {
-                ServiceSettings.ContextMenuIsoOpen = bool.Parse(packet["Open"]);
-                ServiceSettings.ContextMenuIsoAttachReadOnly = bool.Parse(packet["AttachReadOnly"]);
-                ServiceSettings.ContextMenuIsoDetach = bool.Parse(packet["Detach"]);
+                var action = packet["DefaultAction"] == null ? ServiceSettings.DefaultIsoAction
+                    : ServiceSettings.ParseDefaultExplorerAction(packet["DefaultAction"], iso: true);
+                var open = bool.Parse(packet["Open"]);
+                var attachReadOnly = bool.Parse(packet["AttachReadOnly"]);
+                var detach = bool.Parse(packet["Detach"]);
+                ServiceSettings.ContextMenuIsoOpen = open || action == ExplorerDefaultAction.Open;
+                ServiceSettings.ContextMenuIsoAttachReadOnly = attachReadOnly || action == ExplorerDefaultAction.AttachReadOnly;
+                ServiceSettings.ContextMenuIsoDetach = detach;
+                ServiceSettings.DefaultIsoAction = action;
             } catch (Exception ex) {
                 Medo.Diagnostics.ErrorReport.SaveToTemp(ex);
                 throw new InvalidOperationException("Settings cannot be written.", ex);

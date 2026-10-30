@@ -38,6 +38,11 @@ VHD Studio is developed by **Tobias Gundhus ([xGND Software](https://github.com/
 
 ### Attach & auto-mount
 * Attach / detach from Explorer's context menu (VHD, VHDX, ISO, VSUX), read-only if you like.
+* Choose Explorer's **default double-click action** in **Options**: open VHD/VHDX in VHD Studio,
+  attach, attach read-only, or open Maintenance. ISO has its own open/read-only attach setting.
+  **Open in VHD Studio** remains a separate menu command. On Windows 11, these commands are
+  under **Show more options**. Installer upgrades retain these choices when changing the install
+  directory; uninstall removes VHD Studio-owned defaults. See [Explorer settings](docs/product/explorer.md).
 * **Auto-mount at startup** through a small Windows service: read-only, no drive letter, or
   **mounted into an empty folder** instead of a drive letter (folder mounts require an administrator).
 * Users without admin rights can attach ordinary disks, because the service does the privileged work.

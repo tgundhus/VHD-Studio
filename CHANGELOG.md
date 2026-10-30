@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### New
+- Explorer's default double-click action is configurable separately from its menu entries in
+  Options. VHD/VHDX support Open in VHD Studio, Attach, Attach (read-only), Maintenance and
+  Windows default; ISO offers Open, read-only Attach and Windows default. Maintenance now
+  has a menu checkbox, and upgrades retain the selected default and its command.
 - Headless JSON CLI and local stdio MCP tools for VHDX creation, inspection, attachment, safe
   detachment and durable request status. Automation requires an explicit local directory and
   mutation grant, defaults to read-only attachment, bounds capacity and refuses existing
@@ -11,6 +15,9 @@
   preparation. Timeouts and interrupted requests are recorded without automatically retrying.
 
 ### Fixed
+- Uninstall removes VHD Studio's VHD/VHDX and ISO default actions even after an upgrade to a
+  different install directory. Relocation verifies the previous install's service path before
+  stopping it, and preserves the selected Explorer defaults while refreshing their commands.
 - Automation uses the persistent VHDX disk ID for image selection checks, so normal writable
   use does not invalidate the ID returned by creation or inspection.
 - Automation status reads allow atomic journal replacement when an operation completes. Unresolved

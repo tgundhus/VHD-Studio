@@ -29,6 +29,15 @@ namespace VhdAttach {
             this.buttonOk = new System.Windows.Forms.Button();
             this.erp = new System.Windows.Forms.ErrorProvider(this.components);
             this.groupContextMenu = new System.Windows.Forms.GroupBox();
+            this.groupDefaultAction = new System.Windows.Forms.GroupBox();
+            this.labelDefaultVhd = new System.Windows.Forms.Label();
+            this.labelDefaultIso = new System.Windows.Forms.Label();
+            this.comboDefaultVhd = new System.Windows.Forms.ComboBox();
+            this.comboDefaultIso = new System.Windows.Forms.ComboBox();
+            this.labelDefaultHint = new System.Windows.Forms.Label();
+            this.labelVhdMenu = new System.Windows.Forms.Label();
+            this.labelIsoMenu = new System.Windows.Forms.Label();
+            this.checkVhdMaintain = new System.Windows.Forms.CheckBox();
             this.checkIsoOpen = new System.Windows.Forms.CheckBox();
             this.checkVhdOpen = new System.Windows.Forms.CheckBox();
             this.checkIsoDetach = new System.Windows.Forms.CheckBox();
@@ -50,6 +59,7 @@ namespace VhdAttach {
             this.btnRegisterExtensionVhd = new System.Windows.Forms.Button();
             ((System.ComponentModel.ISupportInitialize)(this.erp)).BeginInit();
             this.groupContextMenu.SuspendLayout();
+            this.groupDefaultAction.SuspendLayout();
             this.groupAutoAttach.SuspendLayout();
             this.toolVhdOrder.SuspendLayout();
             this.SuspendLayout();
@@ -58,11 +68,11 @@ namespace VhdAttach {
             // 
             this.buttonCancel.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
             this.buttonCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-            this.buttonCancel.Location = new System.Drawing.Point(320, 365);
+            this.buttonCancel.Location = new System.Drawing.Point(548, 529);
             this.buttonCancel.Margin = new System.Windows.Forms.Padding(3, 15, 3, 3);
             this.buttonCancel.Name = "buttonCancel";
             this.buttonCancel.Size = new System.Drawing.Size(100, 28);
-            this.buttonCancel.TabIndex = 0;
+            this.buttonCancel.TabIndex = 5;
             this.buttonCancel.Text = "Cancel";
             this.buttonCancel.UseVisualStyleBackColor = true;
             // 
@@ -70,7 +80,7 @@ namespace VhdAttach {
             // 
             this.buttonOk.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
             this.buttonOk.DialogResult = System.Windows.Forms.DialogResult.OK;
-            this.buttonOk.Location = new System.Drawing.Point(214, 365);
+            this.buttonOk.Location = new System.Drawing.Point(442, 529);
             this.buttonOk.Margin = new System.Windows.Forms.Padding(3, 15, 3, 3);
             this.buttonOk.Name = "buttonOk";
             this.buttonOk.Size = new System.Drawing.Size(100, 28);
@@ -84,9 +94,53 @@ namespace VhdAttach {
             this.erp.BlinkStyle = System.Windows.Forms.ErrorBlinkStyle.NeverBlink;
             this.erp.ContainerControl = this;
             this.erp.Icon = ((System.Drawing.Icon)(resources.GetObject("erp.Icon")));
+            //
+            // groupDefaultAction
+            //
+            this.groupDefaultAction.Controls.Add(this.labelDefaultVhd);
+            this.groupDefaultAction.Controls.Add(this.labelDefaultIso);
+            this.groupDefaultAction.Controls.Add(this.comboDefaultVhd);
+            this.groupDefaultAction.Controls.Add(this.comboDefaultIso);
+            this.groupDefaultAction.Controls.Add(this.labelDefaultHint);
+            this.groupDefaultAction.Location = new System.Drawing.Point(12, 12);
+            this.groupDefaultAction.Name = "groupDefaultAction";
+            this.groupDefaultAction.Size = new System.Drawing.Size(636, 130);
+            this.groupDefaultAction.TabIndex = 0;
+            this.groupDefaultAction.TabStop = false;
+            this.groupDefaultAction.Text = "Default Explorer action (double-click)";
+            this.labelDefaultVhd.AutoSize = true;
+            this.labelDefaultVhd.Location = new System.Drawing.Point(12, 30);
+            this.labelDefaultVhd.Text = "&VHD / VHDX:";
+            this.labelDefaultVhd.TabIndex = 0;
+            this.comboDefaultVhd.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.comboDefaultVhd.Items.AddRange(new object[] { "Windows default", "Open in VHD Studio", "Attach", "Attach (read-only)", "Maintenance..." });
+            this.comboDefaultVhd.Location = new System.Drawing.Point(180, 26);
+            this.comboDefaultVhd.Name = "comboDefaultVhd";
+            this.comboDefaultVhd.AccessibleName = "Default Explorer action for VHD and VHDX";
+            this.comboDefaultVhd.Size = new System.Drawing.Size(438, 24);
+            this.comboDefaultVhd.TabIndex = 1;
+            this.comboDefaultVhd.SelectedIndexChanged += new System.EventHandler(this.DefaultActionChanged);
+            this.labelDefaultIso.AutoSize = true;
+            this.labelDefaultIso.Location = new System.Drawing.Point(12, 62);
+            this.labelDefaultIso.Text = "&ISO:";
+            this.labelDefaultIso.TabIndex = 2;
+            this.comboDefaultIso.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.comboDefaultIso.Items.AddRange(new object[] { "Windows default", "Open in VHD Studio", "Attach (read-only)" });
+            this.comboDefaultIso.Location = new System.Drawing.Point(180, 58);
+            this.comboDefaultIso.Name = "comboDefaultIso";
+            this.comboDefaultIso.AccessibleName = "Default Explorer action for ISO";
+            this.comboDefaultIso.Size = new System.Drawing.Size(438, 24);
+            this.comboDefaultIso.TabIndex = 3;
+            this.comboDefaultIso.SelectedIndexChanged += new System.EventHandler(this.DefaultActionChanged);
+            this.labelDefaultHint.Location = new System.Drawing.Point(12, 92);
+            this.labelDefaultHint.Size = new System.Drawing.Size(606, 34);
+            this.labelDefaultHint.Text = "The selected default is kept in the menu. Windows default preserves other apps' choices.";
             // 
             // groupContextMenu
             // 
+            this.groupContextMenu.Controls.Add(this.labelVhdMenu);
+            this.groupContextMenu.Controls.Add(this.labelIsoMenu);
+            this.groupContextMenu.Controls.Add(this.checkVhdMaintain);
             this.groupContextMenu.Controls.Add(this.checkIsoOpen);
             this.groupContextMenu.Controls.Add(this.checkVhdOpen);
             this.groupContextMenu.Controls.Add(this.checkIsoDetach);
@@ -95,63 +149,75 @@ namespace VhdAttach {
             this.groupContextMenu.Controls.Add(this.checkVhdDetachDrive);
             this.groupContextMenu.Controls.Add(this.checkVhdDetach);
             this.groupContextMenu.Controls.Add(this.checkVhdAttach);
-            this.groupContextMenu.Location = new System.Drawing.Point(12, 12);
+            this.groupContextMenu.Location = new System.Drawing.Point(12, 154);
             this.groupContextMenu.Name = "groupContextMenu";
-            this.groupContextMenu.Size = new System.Drawing.Size(408, 108);
+            this.groupContextMenu.Size = new System.Drawing.Size(636, 136);
             this.groupContextMenu.TabIndex = 1;
             this.groupContextMenu.TabStop = false;
             this.groupContextMenu.Text = "Explorer context menu";
+            this.labelVhdMenu.AutoSize = true;
+            this.labelVhdMenu.Location = new System.Drawing.Point(6, 26);
+            this.labelVhdMenu.Text = "VHD / VHDX";
+            this.labelIsoMenu.AutoSize = true;
+            this.labelIsoMenu.Location = new System.Drawing.Point(430, 26);
+            this.labelIsoMenu.Text = "ISO";
+            this.checkVhdMaintain.AutoSize = true;
+            this.checkVhdMaintain.Location = new System.Drawing.Point(140, 104);
+            this.checkVhdMaintain.Name = "checkVhdMaintain";
+            this.checkVhdMaintain.Text = "Maintenance...";
+            this.checkVhdMaintain.TabIndex = 4;
+            this.checkVhdMaintain.UseVisualStyleBackColor = true;
             // 
             // checkIsoOpen
             // 
-            this.checkIsoOpen.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.checkIsoOpen.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)));
             this.checkIsoOpen.AutoSize = true;
-            this.checkIsoOpen.Location = new System.Drawing.Point(290, 27);
+            this.checkIsoOpen.Location = new System.Drawing.Point(430, 50);
             this.checkIsoOpen.Margin = new System.Windows.Forms.Padding(3, 9, 3, 3);
             this.checkIsoOpen.Name = "checkIsoOpen";
             this.checkIsoOpen.Size = new System.Drawing.Size(102, 21);
-            this.checkIsoOpen.TabIndex = 5;
-            this.checkIsoOpen.Text = "Open (ISO)";
+            this.checkIsoOpen.TabIndex = 6;
+            this.checkIsoOpen.Text = "Open in VHD Studio";
             this.checkIsoOpen.UseVisualStyleBackColor = true;
             // 
             // checkVhdOpen
             // 
             this.checkVhdOpen.AutoSize = true;
-            this.checkVhdOpen.Location = new System.Drawing.Point(6, 27);
+            this.checkVhdOpen.Location = new System.Drawing.Point(6, 50);
             this.checkVhdOpen.Margin = new System.Windows.Forms.Padding(3, 9, 3, 3);
             this.checkVhdOpen.Name = "checkVhdOpen";
             this.checkVhdOpen.Size = new System.Drawing.Size(65, 21);
             this.checkVhdOpen.TabIndex = 0;
-            this.checkVhdOpen.Text = "Open";
+            this.checkVhdOpen.Text = "Open in VHD Studio";
             this.checkVhdOpen.UseVisualStyleBackColor = true;
             // 
             // checkIsoDetach
             // 
-            this.checkIsoDetach.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.checkIsoDetach.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)));
             this.checkIsoDetach.AutoSize = true;
-            this.checkIsoDetach.Location = new System.Drawing.Point(290, 80);
+            this.checkIsoDetach.Location = new System.Drawing.Point(430, 104);
             this.checkIsoDetach.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.checkIsoDetach.Name = "checkIsoDetach";
             this.checkIsoDetach.Size = new System.Drawing.Size(112, 21);
-            this.checkIsoDetach.TabIndex = 7;
-            this.checkIsoDetach.Text = "Detach (ISO)";
+            this.checkIsoDetach.TabIndex = 8;
+            this.checkIsoDetach.Text = "Detach";
             this.checkIsoDetach.UseVisualStyleBackColor = true;
             // 
             // checkIsoAttachReadOnly
             // 
-            this.checkIsoAttachReadOnly.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.checkIsoAttachReadOnly.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)));
             this.checkIsoAttachReadOnly.AutoSize = true;
-            this.checkIsoAttachReadOnly.Location = new System.Drawing.Point(290, 54);
+            this.checkIsoAttachReadOnly.Location = new System.Drawing.Point(430, 77);
             this.checkIsoAttachReadOnly.Name = "checkIsoAttachReadOnly";
             this.checkIsoAttachReadOnly.Size = new System.Drawing.Size(107, 21);
-            this.checkIsoAttachReadOnly.TabIndex = 6;
-            this.checkIsoAttachReadOnly.Text = "Attach (ISO)";
+            this.checkIsoAttachReadOnly.TabIndex = 7;
+            this.checkIsoAttachReadOnly.Text = "Attach (read-only)";
             this.checkIsoAttachReadOnly.UseVisualStyleBackColor = true;
             // 
             // checkVhdAttachReadOnly
             // 
             this.checkVhdAttachReadOnly.AutoSize = true;
-            this.checkVhdAttachReadOnly.Location = new System.Drawing.Point(112, 54);
+            this.checkVhdAttachReadOnly.Location = new System.Drawing.Point(140, 77);
             this.checkVhdAttachReadOnly.Margin = new System.Windows.Forms.Padding(3, 9, 3, 3);
             this.checkVhdAttachReadOnly.Name = "checkVhdAttachReadOnly";
             this.checkVhdAttachReadOnly.Size = new System.Drawing.Size(144, 21);
@@ -162,17 +228,17 @@ namespace VhdAttach {
             // checkVhdDetachDrive
             // 
             this.checkVhdDetachDrive.AutoSize = true;
-            this.checkVhdDetachDrive.Location = new System.Drawing.Point(112, 81);
+            this.checkVhdDetachDrive.Location = new System.Drawing.Point(290, 104);
             this.checkVhdDetachDrive.Name = "checkVhdDetachDrive";
             this.checkVhdDetachDrive.Size = new System.Drawing.Size(110, 21);
-            this.checkVhdDetachDrive.TabIndex = 4;
+            this.checkVhdDetachDrive.TabIndex = 5;
             this.checkVhdDetachDrive.Text = "Detach drive";
             this.checkVhdDetachDrive.UseVisualStyleBackColor = true;
             // 
             // checkVhdDetach
             // 
             this.checkVhdDetach.AutoSize = true;
-            this.checkVhdDetach.Location = new System.Drawing.Point(6, 81);
+            this.checkVhdDetach.Location = new System.Drawing.Point(6, 104);
             this.checkVhdDetach.Name = "checkVhdDetach";
             this.checkVhdDetach.Size = new System.Drawing.Size(75, 21);
             this.checkVhdDetach.TabIndex = 3;
@@ -182,7 +248,7 @@ namespace VhdAttach {
             // checkVhdAttach
             // 
             this.checkVhdAttach.AutoSize = true;
-            this.checkVhdAttach.Location = new System.Drawing.Point(6, 54);
+            this.checkVhdAttach.Location = new System.Drawing.Point(6, 77);
             this.checkVhdAttach.Name = "checkVhdAttach";
             this.checkVhdAttach.Size = new System.Drawing.Size(70, 21);
             this.checkVhdAttach.TabIndex = 1;
@@ -198,10 +264,10 @@ namespace VhdAttach {
             this.groupAutoAttach.Controls.Add(this.buttonVhdRemove);
             this.groupAutoAttach.Controls.Add(this.buttonVhdAdd);
             this.groupAutoAttach.Controls.Add(this.listAutoAttach);
-            this.groupAutoAttach.Location = new System.Drawing.Point(12, 132);
+            this.groupAutoAttach.Location = new System.Drawing.Point(12, 302);
             this.groupAutoAttach.Margin = new System.Windows.Forms.Padding(3, 9, 3, 3);
             this.groupAutoAttach.Name = "groupAutoAttach";
-            this.groupAutoAttach.Size = new System.Drawing.Size(408, 215);
+            this.groupAutoAttach.Size = new System.Drawing.Size(636, 215);
             this.groupAutoAttach.TabIndex = 2;
             this.groupAutoAttach.TabStop = false;
             this.groupAutoAttach.Text = "Auto-attach VHDs";
@@ -324,7 +390,7 @@ namespace VhdAttach {
             // btnRegisterExtensionVhd
             // 
             this.btnRegisterExtensionVhd.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
-            this.btnRegisterExtensionVhd.Location = new System.Drawing.Point(12, 365);
+            this.btnRegisterExtensionVhd.Location = new System.Drawing.Point(12, 529);
             this.btnRegisterExtensionVhd.Margin = new System.Windows.Forms.Padding(3, 15, 3, 3);
             this.btnRegisterExtensionVhd.Name = "btnRegisterExtensionVhd";
             this.btnRegisterExtensionVhd.Size = new System.Drawing.Size(149, 28);
@@ -340,7 +406,8 @@ namespace VhdAttach {
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 16F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.buttonCancel;
-            this.ClientSize = new System.Drawing.Size(432, 405);
+            this.ClientSize = new System.Drawing.Size(660, 569);
+            this.Controls.Add(this.groupDefaultAction);
             this.Controls.Add(this.btnRegisterExtensionVhd);
             this.Controls.Add(this.groupAutoAttach);
             this.Controls.Add(this.groupContextMenu);
@@ -360,6 +427,8 @@ namespace VhdAttach {
             ((System.ComponentModel.ISupportInitialize)(this.erp)).EndInit();
             this.groupContextMenu.ResumeLayout(false);
             this.groupContextMenu.PerformLayout();
+            this.groupDefaultAction.ResumeLayout(false);
+            this.groupDefaultAction.PerformLayout();
             this.groupAutoAttach.ResumeLayout(false);
             this.toolVhdOrder.ResumeLayout(false);
             this.toolVhdOrder.PerformLayout();
@@ -373,6 +442,15 @@ namespace VhdAttach {
         private System.Windows.Forms.Button buttonOk;
         private System.Windows.Forms.ErrorProvider erp;
         private System.Windows.Forms.GroupBox groupContextMenu;
+        private System.Windows.Forms.GroupBox groupDefaultAction;
+        private System.Windows.Forms.Label labelDefaultVhd;
+        private System.Windows.Forms.Label labelDefaultIso;
+        private System.Windows.Forms.ComboBox comboDefaultVhd;
+        private System.Windows.Forms.ComboBox comboDefaultIso;
+        private System.Windows.Forms.Label labelDefaultHint;
+        private System.Windows.Forms.Label labelVhdMenu;
+        private System.Windows.Forms.Label labelIsoMenu;
+        private System.Windows.Forms.CheckBox checkVhdMaintain;
         private System.Windows.Forms.CheckBox checkVhdDetachDrive;
         private System.Windows.Forms.CheckBox checkVhdDetach;
         private System.Windows.Forms.CheckBox checkVhdAttach;

@@ -3,7 +3,7 @@
     Exercises real installers and upgrades only on disposable GitHub-hosted Windows runners.
 .DESCRIPTION
     Installs the previous release, upgrades services that hang while stopping or remain alive
-    after reporting stopped, switches between runtime modes, then uninstalls. Never run on
+    after reporting stopped, switches between runtime modes and install directories, then uninstalls. Never run on
     a development PC: the script deliberately replaces its own temporary VhdStudio service.
 #>
 [CmdletBinding()]
@@ -39,8 +39,10 @@ $ResultsDirectory = [IO.Path]::GetFullPath($ResultsDirectory)
 New-Item -ItemType Directory -Path $ResultsDirectory -Force | Out-Null
 $testRoot = Join-Path $env:RUNNER_TEMP ('VhdStudio-Installer-' + [guid]::NewGuid().ToString('N'))
 $appDirectory = Join-Path $testRoot 'Installed App'
-if ($appDirectory.Length -ge 128) { throw 'The fixture path must be shorter than 128 characters.' }
+$movedAppDirectory = Join-Path $testRoot 'Moved App'
+if ([Math]::Max($appDirectory.Length, $movedAppDirectory.Length) -ge 128) { throw 'The fixture paths must be shorter than 128 characters.' }
 $servicePath = Join-Path $appDirectory 'VhdStudioService.exe'
+$ownedAppDirectories = @($appDirectory, $movedAppDirectory)
 New-Item -ItemType Directory -Path $testRoot, (Join-Path $testRoot 'Fixture'), (Join-Path $testRoot 'Unrelated') | Out-Null
 $ownedProcesses = [Collections.Generic.List[Diagnostics.Process]]::new()
 
@@ -115,6 +117,37 @@ function Install-Product([string] $Installer, [string] $CaseName, [bool] $Standa
     Assert-Runtime $CaseName $Standalone $RequireGlobalSearch
 }
 
+function Set-ExplorerDefaultFixture([string] $ClassName, [string] $Verb) {
+    $shell = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey("Software\Classes\$ClassName\shell")
+    try {
+        $shell.SetValue('', $Verb)
+        if ($Verb -ne 'mount') {
+            $command = $shell.CreateSubKey("$Verb\command")
+            try { $command.SetValue('', 'stale fixture command') } finally { $command.Dispose() }
+        }
+    } finally { $shell.Dispose() }
+}
+
+function Assert-ExplorerDefault([string] $ClassName, [string] $Verb, [string] $Parameters) {
+    $shell = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("Software\Classes\$ClassName\shell")
+    try {
+        if (-not $shell -or $shell.GetValue('') -ne $Verb) { throw "Upgrade changed the default for $ClassName ($Verb)." }
+        if ($Verb -ne 'mount') {
+            $command = $shell.OpenSubKey("$Verb\command")
+            $expected = '"' + (Join-Path $appDirectory 'VhdStudio.exe') + '" ' + $Parameters + ' "%1"'
+            try {
+                if (-not $command -or $command.GetValue('') -ne $expected) { throw "Upgrade failed to refresh the selected $ClassName command ($Verb)." }
+            } finally { if ($command) { $command.Dispose() } }
+        }
+        $open = $shell.OpenSubKey('VhdAttach-Open\command')
+        try {
+            if (-not $open -or $open.GetValue('') -ne ('"' + (Join-Path $appDirectory 'VhdStudio.exe') + '" "%1"')) {
+                throw "Explicit Open in VHD Studio was changed or removed for $ClassName."
+            }
+        } finally { if ($open) { $open.Dispose() } }
+    } finally { if ($shell) { $shell.Dispose() } }
+}
+
 function Start-HungFixture([string] $Mode) {
     Invoke-Bounded "$env:SystemRoot\System32\sc.exe" @('stop', 'VhdStudio')
     $null = Wait-ServiceState 'Stopped'
@@ -166,6 +199,9 @@ $unrelated = $null
 Start-Transcript -Path (Join-Path $ResultsDirectory 'smoke.log') -Force | Out-Null
 try {
     Install-Product $PreviousInstaller 'baseline-previous-release' $false $false
+    # The VHD read-only menu task is unchecked in the previous install. Its selected default must survive anyway.
+    Set-ExplorerDefaultFixture 'Windows.VhdFile' 'VhdAttach-AttachReadOnly'
+    Set-ExplorerDefaultFixture 'Windows.IsoFile' 'VhdAttach-AttachReadOnly'
     $unrelatedPath = Join-Path $testRoot 'Unrelated\VhdStudioService.exe'
     Copy-Item -LiteralPath $fixtureExe -Destination $unrelatedPath
     $unrelated = Start-Process -FilePath $unrelatedPath -ArgumentList '/Sleep' -PassThru -WindowStyle Hidden
@@ -173,12 +209,20 @@ try {
 
     $hung = Start-HungFixture 'Pending'
     Install-Product $RegularInstaller 'upgrade-hung-stop' $false
+    Assert-ExplorerDefault 'Windows.VhdFile' 'VhdAttach-AttachReadOnly' '/readonly /attach'
+    Assert-ExplorerDefault 'Windows.IsoFile' 'VhdAttach-AttachReadOnly' '/readonly /attach'
     if (-not $hung.HasExited) { throw 'The hung service process survived the upgrade.' }
     if ($unrelated.HasExited) { throw 'The installer killed an unrelated process with the same filename.' }
 
+    Set-ExplorerDefaultFixture 'Windows.VhdFile' 'VhdStudio-Maintain'
+    Set-ExplorerDefaultFixture 'Windows.IsoFile' 'mount'
     Install-Product $StandaloneInstaller 'regular-to-standalone' $true
+    Assert-ExplorerDefault 'Windows.VhdFile' 'VhdStudio-Maintain' '/maintain'
+    Assert-ExplorerDefault 'Windows.IsoFile' 'mount'
     if (-not (Test-Path -LiteralPath (Join-Path $appDirectory 'hostfxr.dll'))) { throw 'Standalone runtime fixture is missing hostfxr.dll.' }
     Install-Product $RegularInstaller 'standalone-to-regular' $false
+    Assert-ExplorerDefault 'Windows.VhdFile' 'VhdStudio-Maintain' '/maintain'
+    Assert-ExplorerDefault 'Windows.IsoFile' 'mount'
 
     $lingering = Start-HungFixture 'Lingering'
     Install-Product $StandaloneInstaller 'upgrade-stopped-process-alive' $true
@@ -193,6 +237,23 @@ try {
     if (-not $orphan.HasExited) { throw 'The already-stopped service process survived the upgrade.' }
     if ($unrelated.HasExited) { throw 'An unrelated same-name process was killed during orphan cleanup.' }
 
+    # A different directory creates a new uninstall log; cleanup cannot rely on the old log's default records.
+    Set-ExplorerDefaultFixture 'Windows.VhdFile' 'VhdStudio-Maintain'
+    Set-ExplorerDefaultFixture 'Windows.IsoFile' 'VhdAttach-AttachReadOnly'
+    $previousAppDirectory = $appDirectory
+    $previousService = Get-Process -Id (Get-ServiceRecord).ProcessId
+    $null = $previousService.Handle
+    $ownedProcesses.Add($previousService)
+    $appDirectory = $movedAppDirectory
+    $servicePath = Join-Path $appDirectory 'VhdStudioService.exe'
+    Install-Product $RegularInstaller 'upgrade-different-directory' $false
+    if (-not $previousService.HasExited) { throw 'The previous directory service process survived relocation.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $previousAppDirectory 'unins000.dat'))) { throw 'The old uninstall log fixture is missing.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $appDirectory 'unins000.dat'))) { throw 'Relocation did not create a separate uninstall log.' }
+    Assert-ExplorerDefault 'Windows.VhdFile' 'VhdStudio-Maintain' '/maintain'
+    Assert-ExplorerDefault 'Windows.IsoFile' 'VhdAttach-AttachReadOnly' '/readonly /attach'
+    if ($unrelated.HasExited) { throw 'Relocation killed an unrelated same-name process.' }
+
     $installedService = Get-Process -Id (Get-ServiceRecord).ProcessId
     $null = $installedService.Handle
     $ownedProcesses.Add($installedService)
@@ -202,16 +263,32 @@ try {
     if (Test-Path -LiteralPath $servicePath) { throw 'Uninstall left the installed service executable on disk.' }
     if ((Get-Content -LiteralPath $uninstallLog -Raw) -match 'Failed to delete the file') { throw 'Uninstall failed to delete installed files; inspect its log.' }
     if (Get-Service VhdStudio -ErrorAction SilentlyContinue) { throw 'Uninstall left its service registered.' }
+    foreach ($className in @('Windows.VhdFile', 'Windows.IsoFile')) {
+        $shell = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("Software\Classes\$className\shell")
+        try {
+            if ($shell) {
+                if ($null -ne $shell.GetValue('')) { throw "Relocated uninstall left a default verb for $className." }
+                if (@($shell.GetSubKeyNames() | Where-Object { $_ -like 'VhdAttach-*' -or $_ -eq 'VhdStudio-Maintain' }).Count) {
+                    throw "Relocated uninstall left VHD Studio commands for $className."
+                }
+                if ($shell.GetSubKeyNames() -notcontains 'mount') { throw "Uninstall removed Windows' Mount action for $className." }
+            } else { throw "Uninstall removed Windows' shell registration for $className." }
+        } finally { if ($shell) { $shell.Dispose() } }
+    }
     if ($unrelated.HasExited) { throw 'Uninstall killed an unrelated same-name process.' }
     if ((Get-DiskSnapshot) -ne $disksBefore) { throw 'Disk inventory changed while exercising installers.' }
-    Write-Host 'PASS installer upgrades, both runtime modes, exact-process shutdown and uninstall'
+    Write-Host 'PASS installer upgrades, both runtime modes, directory relocation, exact-process shutdown and default cleanup on uninstall'
 } finally {
     # Cleanup is restricted to the test-owned path and recorded child process handles.
     $record = Get-ServiceRecord
-    if ($record -and $record.PathName.TrimStart('"').StartsWith($appDirectory + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    $registeredPath = if ($record) { $record.PathName.Trim('"') } else { '' }
+    $ownsService = $ownedAppDirectories | Where-Object {
+        [string]::Equals($registeredPath, (Join-Path $_ 'VhdStudioService.exe'), [StringComparison]::OrdinalIgnoreCase)
+    }
+    if ($record -and $ownsService) {
         if ($record.ProcessId) {
             $process = Get-Process -Id $record.ProcessId -ErrorAction SilentlyContinue
-            if ($process -and $process.Path.StartsWith($appDirectory + '\', [StringComparison]::OrdinalIgnoreCase)) { $process.Kill($true); $null = $process.WaitForExit(5000) }
+            if ($process -and [string]::Equals($process.Path, $registeredPath, [StringComparison]::OrdinalIgnoreCase)) { $process.Kill($true); $null = $process.WaitForExit(5000) }
         }
         & "$env:SystemRoot\System32\sc.exe" delete VhdStudio | Out-Null
     }

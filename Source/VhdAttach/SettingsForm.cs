@@ -22,15 +22,22 @@ namespace VhdAttach {
             checkIsoOpen.Visible = isWindows8;
             checkIsoAttachReadOnly.Visible = isWindows8;
             checkIsoDetach.Visible = isWindows8;
+            labelDefaultIso.Visible = isWindows8;
+            comboDefaultIso.Visible = isWindows8;
 
             checkVhdOpen.Checked = ServiceSettings.ContextMenuVhdOpen;
             checkVhdAttach.Checked = ServiceSettings.ContextMenuVhdAttach;
             checkVhdAttachReadOnly.Checked = ServiceSettings.ContextMenuVhdAttachReadOnly;
             checkVhdDetach.Checked = ServiceSettings.ContextMenuVhdDetach;
             checkVhdDetachDrive.Checked = ServiceSettings.ContextMenuVhdDetachDrive;
+            checkVhdMaintain.Checked = ServiceSettings.ContextMenuVhdMaintain;
             checkIsoOpen.Checked = ServiceSettings.ContextMenuIsoOpen;
             checkIsoAttachReadOnly.Checked = ServiceSettings.ContextMenuIsoAttachReadOnly;
             checkIsoDetach.Checked = ServiceSettings.ContextMenuIsoDetach;
+            comboDefaultVhd.SelectedIndex = (int)ServiceSettings.DefaultVhdAction;
+            var isoAction = ServiceSettings.DefaultIsoAction;
+            comboDefaultIso.SelectedIndex = isoAction == ExplorerDefaultAction.Open ? 1
+                : isoAction == ExplorerDefaultAction.AttachReadOnly ? 2 : 0;
             foreach (var fwo in ServiceSettings.AutoAttachVhdList) {
                 listAutoAttach.Items.Add(new ListViewVhdItem(fwo));
             }
@@ -50,28 +57,55 @@ namespace VhdAttach {
                 foreach (ListViewVhdItem item in listAutoAttach.Items) {
                     vhds.Add(item.GetSettingFileName());
                 }
-                var resVhd = PipeClient.WriteContextMenuVhdSettings(checkVhdOpen.Checked, checkVhdAttach.Checked, checkVhdAttachReadOnly.Checked, checkVhdDetach.Checked, checkVhdDetachDrive.Checked);
+                var resVhd = PipeClient.WriteContextMenuVhdSettings(checkVhdOpen.Checked, checkVhdAttach.Checked, checkVhdAttachReadOnly.Checked,
+                    checkVhdDetach.Checked, checkVhdDetachDrive.Checked, checkVhdMaintain.Checked, (ExplorerDefaultAction)comboDefaultVhd.SelectedIndex);
                 if (resVhd.IsError) {
+                    this.DialogResult = DialogResult.None;
                     Medo.MessageBox.ShowError(this, resVhd.Message);
                 }
 
                 var isWindows8 = ((Environment.OSVersion.Version.Major * 1000000 + Environment.OSVersion.Version.Minor) >= 6000002); //show if equal to or higher than Windows 8
                 if (isWindows8) {
-                    var resIso = PipeClient.WriteContextMenuIsoSettings(checkIsoOpen.Checked, checkIsoAttachReadOnly.Checked, checkIsoDetach.Checked);
+                    var isoAction = comboDefaultIso.SelectedIndex == 1 ? ExplorerDefaultAction.Open
+                        : comboDefaultIso.SelectedIndex == 2 ? ExplorerDefaultAction.AttachReadOnly : ExplorerDefaultAction.WindowsDefault;
+                    var resIso = PipeClient.WriteContextMenuIsoSettings(checkIsoOpen.Checked, checkIsoAttachReadOnly.Checked, checkIsoDetach.Checked, isoAction);
                     if (resIso.IsError) {
+                        this.DialogResult = DialogResult.None;
                         Medo.MessageBox.ShowError(this, resIso.Message);
                     }
                 }
                 var resAA = PipeClient.WriteAutoAttachSettings(vhds.ToArray());
                 if (resAA.IsError) {
+                    this.DialogResult = DialogResult.None;
                     Medo.MessageBox.ShowError(this, resAA.Message);
                 }
             } catch (IOException ex) {
+                this.DialogResult = DialogResult.None;
                 Messages.ShowServiceIOException(this, ex);
             } finally {
+                // Notify in the interactive user's session, rather than the service's session.
+                SHChangeNotify(0x08000000, 0x2000, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT
                 this.Cursor = Cursors.Default;
             }
         }
+
+        private void DefaultActionChanged(object sender, EventArgs e) {
+            var vhd = (ExplorerDefaultAction)comboDefaultVhd.SelectedIndex;
+            KeepDefaultMenuItem(checkVhdOpen, vhd == ExplorerDefaultAction.Open);
+            KeepDefaultMenuItem(checkVhdAttach, vhd == ExplorerDefaultAction.Attach);
+            KeepDefaultMenuItem(checkVhdAttachReadOnly, vhd == ExplorerDefaultAction.AttachReadOnly);
+            KeepDefaultMenuItem(checkVhdMaintain, vhd == ExplorerDefaultAction.Maintain);
+            KeepDefaultMenuItem(checkIsoOpen, comboDefaultIso.SelectedIndex == 1);
+            KeepDefaultMenuItem(checkIsoAttachReadOnly, comboDefaultIso.SelectedIndex == 2);
+        }
+
+        private static void KeepDefaultMenuItem(CheckBox checkBox, bool isDefault) {
+            if (isDefault) { checkBox.Checked = true; }
+            checkBox.Enabled = !isDefault;
+        }
+
+        [System.Runtime.InteropServices.DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
 
 
         private void SettingsForm_Resize(object sender, EventArgs e) {

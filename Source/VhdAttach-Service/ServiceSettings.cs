@@ -7,6 +7,8 @@ using System.Security.AccessControl;
 using Microsoft.Win32;
 
 namespace VhdAttachCommon {
+    internal enum ExplorerDefaultAction { WindowsDefault, Open, Attach, AttachReadOnly, Maintain }
+
     internal static class ServiceSettings {
 
         private static readonly string RootSubkeyPath = Branding.SettingsSubkeyPath;
@@ -142,23 +144,19 @@ namespace VhdAttachCommon {
                 if (value == true) {
                     using (var rk = Registry.ClassesRoot.OpenSubKey(@"Windows.VhdFile\shell", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl)) {
                         using (var keyMain = rk.CreateSubKey("VhdAttach-Open")) {
-                            keyMain.SetValue("", "Open with " + Branding.ProductName, RegistryValueKind.String);
+                            keyMain.SetValue("", "Open in " + Branding.ProductName, RegistryValueKind.String);
                             keyMain.SetValue("Icon", @"""" + pathToVhdAttach + @"""", RegistryValueKind.String);
                             keyMain.SetValue("MultiSelectModel", "Document", RegistryValueKind.String);
                             using (var keyCommand = keyMain.CreateSubKey("command")) {
                                 keyCommand.SetValue(null, string.Format(CultureInfo.InvariantCulture, @"""{0}"" ""%1""", pathToVhdAttach), RegistryValueKind.String);
                             }
                         }
-                        rk.SetValue("", "VhdAttach-Open");
                     }
                 } else {
                     using (var rk = Registry.ClassesRoot.OpenSubKey(@"Windows.VhdFile\shell", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl)) {
                         try {
                             rk.DeleteSubKeyTree("VhdAttach-Open");
                         } catch (ArgumentException) { } //for cases when there is no such subkey.
-                        try {
-                            rk.DeleteValue("");
-                        } catch (ArgumentException) { } //for cases when there is no such value.
                     }
                 }
             }
@@ -187,6 +185,30 @@ namespace VhdAttachCommon {
                         try {
                             rk.DeleteSubKeyTree("VhdAttach-Attach");
                         } catch (ArgumentException) { } //for cases when there is no such subkey.
+                    }
+                }
+            }
+        }
+
+        public static bool ContextMenuVhdMaintain {
+            get {
+                using (var rk = Registry.ClassesRoot.OpenSubKey(@"Windows.VhdFile\shell\VhdStudio-Maintain")) {
+                    return rk != null;
+                }
+            }
+            set {
+                using (var shell = Registry.ClassesRoot.CreateSubKey(@"Windows.VhdFile\shell")) {
+                    if (value) {
+                        using (var verb = shell.CreateSubKey("VhdStudio-Maintain")) {
+                            verb.SetValue("", "Maintenance...");
+                            verb.SetValue("Icon", "\"" + pathToVhdAttach + "\"");
+                            verb.SetValue("MultiSelectModel", "Single");
+                            using (var command = verb.CreateSubKey("command")) {
+                                command.SetValue("", "\"" + pathToVhdAttach + "\" /maintain \"%1\"");
+                            }
+                        }
+                    } else {
+                        shell.DeleteSubKeyTree("VhdStudio-Maintain", false);
                     }
                 }
             }
@@ -291,23 +313,19 @@ namespace VhdAttachCommon {
                 if (value == true) {
                     using (var rk = Registry.ClassesRoot.OpenSubKey(@"Windows.IsoFile\shell", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl)) {
                         using (var keyMain = rk.CreateSubKey("VhdAttach-Open")) {
-                            keyMain.SetValue("", "Open with " + Branding.ProductName, RegistryValueKind.String);
+                            keyMain.SetValue("", "Open in " + Branding.ProductName, RegistryValueKind.String);
                             keyMain.SetValue("Icon", @"""" + pathToVhdAttach + @"""", RegistryValueKind.String);
                             keyMain.SetValue("MultiSelectModel", "Document", RegistryValueKind.String);
                             using (var keyCommand = keyMain.CreateSubKey("command")) {
                                 keyCommand.SetValue(null, string.Format(CultureInfo.InvariantCulture, @"""{0}"" ""%1""", pathToVhdAttach), RegistryValueKind.String);
                             }
                         }
-                        rk.SetValue("", "VhdAttach-Open");
                     }
                 } else {
                     using (var rk = Registry.ClassesRoot.OpenSubKey(@"Windows.IsoFile\shell", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl)) {
                         try {
                             rk.DeleteSubKeyTree("VhdAttach-Open");
                         } catch (ArgumentException) { } //for cases when there is no such subkey.
-                        try {
-                            rk.SetValue("", "mount");  //default for Windows 8
-                        } catch (ArgumentException) { } //for cases when there is no such value.
                     }
                 }
             }
@@ -371,6 +389,67 @@ namespace VhdAttachCommon {
                     }
                 }
             }
+        }
+
+        public static ExplorerDefaultAction DefaultVhdAction {
+            get {
+                using (var shell = Registry.ClassesRoot.OpenSubKey(@"Windows.VhdFile\shell")) {
+                    return ReadDefaultExplorerAction(shell);
+                }
+            }
+            set {
+                using (var shell = Registry.ClassesRoot.CreateSubKey(@"Windows.VhdFile\shell")) {
+                    WriteDefaultExplorerAction(shell, value, iso: false);
+                }
+            }
+        }
+
+        public static ExplorerDefaultAction DefaultIsoAction {
+            get {
+                using (var shell = Registry.ClassesRoot.OpenSubKey(@"Windows.IsoFile\shell")) {
+                    return ReadDefaultExplorerAction(shell);
+                }
+            }
+            set {
+                using (var shell = Registry.ClassesRoot.CreateSubKey(@"Windows.IsoFile\shell")) {
+                    WriteDefaultExplorerAction(shell, value, iso: true);
+                }
+            }
+        }
+
+        internal static ExplorerDefaultAction ReadDefaultExplorerAction(RegistryKey shell) {
+            var verb = shell?.GetValue("") as string;
+            if (string.Equals(verb, "VhdAttach-Open", StringComparison.OrdinalIgnoreCase)) { return ExplorerDefaultAction.Open; }
+            if (string.Equals(verb, "VhdAttach-Attach", StringComparison.OrdinalIgnoreCase)) { return ExplorerDefaultAction.Attach; }
+            if (string.Equals(verb, "VhdAttach-AttachReadOnly", StringComparison.OrdinalIgnoreCase)) { return ExplorerDefaultAction.AttachReadOnly; }
+            if (string.Equals(verb, "VhdStudio-Maintain", StringComparison.OrdinalIgnoreCase)) { return ExplorerDefaultAction.Maintain; }
+            return ExplorerDefaultAction.WindowsDefault;
+        }
+
+        internal static ExplorerDefaultAction ParseDefaultExplorerAction(string value, bool iso) {
+            if (!Enum.TryParse<ExplorerDefaultAction>(value, out var action) || !Enum.IsDefined(action)
+                || (iso && (action == ExplorerDefaultAction.Attach || action == ExplorerDefaultAction.Maintain))) {
+                throw new ArgumentException("Invalid default Explorer action.");
+            }
+            return action;
+        }
+
+        internal static void WriteDefaultExplorerAction(RegistryKey shell, ExplorerDefaultAction action, bool iso) {
+            ParseDefaultExplorerAction(action.ToString(), iso);
+            if (action == ExplorerDefaultAction.WindowsDefault) {
+                // Preserve another application's default. Only reset a verb owned by VHD Studio.
+                if (ReadDefaultExplorerAction(shell) != ExplorerDefaultAction.WindowsDefault) {
+                    shell.SetValue("", "mount");
+                }
+                return;
+            }
+            var verb = action == ExplorerDefaultAction.Maintain ? "VhdStudio-Maintain" : "VhdAttach-" + action;
+            using (var command = shell.OpenSubKey(verb + @"\command")) {
+                if (string.IsNullOrEmpty(command?.GetValue("") as string)) {
+                    throw new InvalidOperationException("The default Explorer action must have a registered command.");
+                }
+            }
+            shell.SetValue("", verb);
         }
 
     }

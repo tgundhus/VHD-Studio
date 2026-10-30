@@ -11,6 +11,8 @@ generated: {at: 2026-10-10, by: agent}
 
 Read this when you want to know what VHD Studio does or is planned to do, and how.
 
+- [explorer.md](explorer.md): default double-click actions and independent Explorer menu commands.
+
 - [automation.md](automation.md): JSON CLI and local MCP tools for scoped VHDX workspaces,
   explicit mutation delegation, durable request status and safe handoff.
 

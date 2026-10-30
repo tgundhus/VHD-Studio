@@ -79,7 +79,10 @@ Use the changelog for the release notes, including VSUX's experimental status an
 
 The workflow also runs `Setup\Test-Installer.ps1` on its disposable Windows runner. It installs
 5.1.0, exercises hung and lingering service processes, switches both installer types, checks app
-and service runtime loading, and uninstalls. The script refuses to run on a development PC.
+and service runtime loading, upgrades to a different install directory, and uninstalls. The
+relocation checks require VHD/VHDX and ISO defaults to survive the upgrade and VHD Studio's
+default values and commands to be removed on uninstall while Windows' Mount commands remain.
+The script refuses to run on a development PC.
 For installer-only changes, dispatch the Build workflow with `installerOnly=true` to run these
 checks without repeating the product and disk-safety suites.
 

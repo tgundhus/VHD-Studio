@@ -172,3 +172,18 @@ Read this when you want to know what changed in the documentation and when. Appe
   [SAFETY.md](SAFETY.md) and the Unreleased [changelog](../CHANGELOG.md). The first service-backed
   CI run exposed that the content-change ID becomes stale after writable use; automation now uses
   the metadata disk ID while preserving maintenance/differencing identifiers.
+
+## 2026-10-30
+- Added [product/explorer.md](product/explorer.md) and its product-index entry for independent
+  default double-click actions, explicit Open, ISO read-only attachment, upgrade preservation,
+  Windows 11 menu placement and the scope of service-applied Explorer registrations.
+- Updated [README.md](../README.md), [the website](../site/index.html) and the Unreleased
+  [changelog](../CHANGELOG.md) for configurable defaults and the Maintenance menu checkbox.
+  The visible FAQ and its JSON-LD are unchanged.
+- Documented the disposable-runner installer checks for default-action preservation in
+  [product/explorer.md](product/explorer.md).
+- Updated [product/explorer.md](product/explorer.md), [BUILD.md](../BUILD.md),
+  [README.md](../README.md), [the website](../site/index.html), and the Unreleased
+  [changelog](../CHANGELOG.md) for directory-changing upgrades, verification of the recorded
+  previous service path, and independent uninstall cleanup of VHD/VHDX and ISO default verbs.
+  Documented the regression that upgrades into a new directory and uninstalls using its own log.

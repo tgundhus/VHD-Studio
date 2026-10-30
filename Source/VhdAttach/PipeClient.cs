@@ -49,21 +49,24 @@ namespace VhdAttach {
             return Send("DetachDrive", data, 60000);
         }
 
-        public static PipeResponse WriteContextMenuVhdSettings(bool open, bool attach, bool attachReadOnly, bool detach, bool detachDrive) {
+        public static PipeResponse WriteContextMenuVhdSettings(bool open, bool attach, bool attachReadOnly, bool detach, bool detachDrive, bool maintain, VhdAttachCommon.ExplorerDefaultAction defaultAction) {
             var data = new Dictionary<string, string>();
             data.Add("Open", open.ToString(CultureInfo.InvariantCulture));
             data.Add("Attach", attach.ToString(CultureInfo.InvariantCulture));
             data.Add("AttachReadOnly", attachReadOnly.ToString(CultureInfo.InvariantCulture));
             data.Add("Detach", detach.ToString(CultureInfo.InvariantCulture));
             data.Add("DetachDrive", detachDrive.ToString(CultureInfo.InvariantCulture));
+            data.Add("Maintain", maintain.ToString(CultureInfo.InvariantCulture));
+            data.Add("DefaultAction", defaultAction.ToString());
             return Send("WriteContextMenuVhdSettings", data);
         }
 
-        public static PipeResponse WriteContextMenuIsoSettings(bool open, bool attachReadOnly, bool detach) {
+        public static PipeResponse WriteContextMenuIsoSettings(bool open, bool attachReadOnly, bool detach, VhdAttachCommon.ExplorerDefaultAction defaultAction) {
             var data = new Dictionary<string, string>();
             data.Add("Open", open.ToString(CultureInfo.InvariantCulture));
             data.Add("AttachReadOnly", attachReadOnly.ToString(CultureInfo.InvariantCulture));
             data.Add("Detach", detach.ToString(CultureInfo.InvariantCulture));
+            data.Add("DefaultAction", defaultAction.ToString());
             return Send("WriteContextMenuIsoSettings", data);
         }
 

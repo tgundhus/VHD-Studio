@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Text.Json;
+using Microsoft.Win32;
 using Medo.Net;
 using VhdAttachCommon;
 
@@ -52,6 +54,7 @@ namespace VhdAttachService {
                 }
                 using (caller)
                 try {
+                    caller.AuthorizeExplorerChange(packet.Operation);
                     switch (packet.Operation) {
                         case "AutomationCapabilities":
                             return GetResponse(packet);
@@ -64,6 +67,7 @@ namespace VhdAttachService {
                             return GetResponse(packet, ReceivedAttach(packet, caller));
 
                         case "Detach":
+                        case "SafeDetach":
                             ReceivedDetach(packet, caller);
                             return GetResponse(packet);
 
@@ -71,24 +75,23 @@ namespace VhdAttachService {
                             ReceivedDetachDrive(packet, caller);
                             return GetResponse(packet);
 
+                        case "WriteExplorerSettings":
+                        case "RepairExplorer":
                         case "WriteContextMenuVhdSettings":
-                            ReceivedWriteContextMenuVhdSettings(packet);
-                            return GetResponse(packet);
-
                         case "WriteContextMenuIsoSettings":
-                            ReceivedWriteContextMenuIsoSettings(packet);
-                            return GetResponse(packet);
-
-                        case "WriteAutoAttachSettings":
-                            ReceivedWriteAutoAttachSettings(packet, caller);
-                            return GetResponse(packet);
-
                         case "RegisterExtensionVhd":
-                            ReceivedRegisterExtensionVhd();
+                        case "RegisterExtensionIso":
+                            ReceivedExplorerSettings(packet);
                             return GetResponse(packet);
 
-                        case "RegisterExtensionIso":
-                            ReceivedRegisterExtensionIso();
+                        case "ValidateAutoAttachSettings":
+                        case "WriteAutoAttachSettings":
+                            ReceivedWriteAutoAttachSettings(packet, caller, validateOnly: packet.Operation == "ValidateAutoAttachSettings", requireIdentity: false);
+                            return GetResponse(packet);
+
+                        case "ValidateAutoAttachSettingsV2":
+                        case "WriteAutoAttachSettingsV2":
+                            ReceivedWriteAutoAttachSettings(packet, caller, validateOnly: packet.Operation == "ValidateAutoAttachSettingsV2", requireIdentity: true);
                             return GetResponse(packet);
 
                         case "ChangeDriveLetter":
@@ -97,7 +100,7 @@ namespace VhdAttachService {
 
                         default: throw new InvalidOperationException("Unknown command.");
                     }
-                } catch (InvalidOperationException ex) {
+                } catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException) {
                     return GetResponse(packet, ex);
                 }
             } else {
@@ -140,8 +143,9 @@ namespace VhdAttachService {
             try {
                 var path = packet["Path"];
                 var force = string.Equals(packet["Force"], "True", StringComparison.OrdinalIgnoreCase);
+                PathGuard.FileIdentity? identity = packet.Operation == "SafeDetach" ? PathGuard.FileIdentity.Parse(packet["FileIdentity"]) : null;
                 AuditLog.Started("Detach", path, force ? "force" : null, caller.Name);
-                AttachHelper.Detach(path, force, caller, expectedImageId: ExpectedImageId(packet));
+                AttachHelper.Detach(path, force, caller, expectedImageId: ExpectedImageId(packet), removalIdentity: identity);
                 AuditLog.Succeeded("Detach", path, null, caller.Name);
             } catch (Exception ex) {
                 AuditLog.Failed("Detach", packet["Path"], ex, caller.Name);
@@ -164,91 +168,67 @@ namespace VhdAttachService {
             }
         }
 
-        private static void ReceivedWriteContextMenuVhdSettings(TinyPacket packet) {
+        private static void ReceivedExplorerSettings(TinyPacket packet) {
             try {
-                var action = packet["DefaultAction"] == null ? ServiceSettings.DefaultVhdAction
-                    : ServiceSettings.ParseDefaultExplorerAction(packet["DefaultAction"], iso: false);
-                var open = bool.Parse(packet["Open"]);
-                var attach = bool.Parse(packet["Attach"]);
-                var attachReadOnly = bool.Parse(packet["AttachReadOnly"]);
-                var detach = bool.Parse(packet["Detach"]);
-                var detachDrive = bool.Parse(packet["DetachDrive"]);
-                var maintain = packet["Maintain"] == null ? ServiceSettings.ContextMenuVhdMaintain : bool.Parse(packet["Maintain"]);
-                ServiceSettings.ContextMenuVhdOpen = open || action == ExplorerDefaultAction.Open;
-                ServiceSettings.ContextMenuVhdAttach = attach || action == ExplorerDefaultAction.Attach;
-                ServiceSettings.ContextMenuVhdAttachReadOnly = attachReadOnly || action == ExplorerDefaultAction.AttachReadOnly;
-                ServiceSettings.ContextMenuVhdDetach = detach;
-                ServiceSettings.ContextMenuVhdDetachDrive = detachDrive;
-                ServiceSettings.ContextMenuVhdMaintain = maintain || action == ExplorerDefaultAction.Maintain;
-                ServiceSettings.DefaultVhdAction = action;
+                using var classes = Registry.LocalMachine.OpenSubKey(ServiceSettings.Classes, writable: true)
+                    ?? throw new IOException("The Windows application registry is unavailable.");
+                switch (packet.Operation) {
+                    case "RepairExplorer":
+                        ServiceSettings.RepairExplorer(classes);
+                        return;
+                    case "WriteExplorerSettings":
+                        ServiceSettings.WriteMenus(classes, Menu("Vhd"), Menu("Iso"));
+                        return;
+                    case "RegisterExtensionVhd":
+                    case "RegisterExtensionIso":
+                        ServiceSettings.RegisterExtensions(classes, iso: packet.Operation == "RegisterExtensionIso");
+                        return;
+                }
+
+                // Older clients send one group of flags at a time.
+                bool iso = packet.Operation == "WriteContextMenuIsoSettings";
+                var current = ServiceSettings.ReadMenu(classes, iso);
+                var action = packet["DefaultAction"] == null ? current.Action
+                    : ServiceSettings.ParseDefaultExplorerAction(packet["DefaultAction"], iso);
+                var menu = new ExplorerMenu(action, bool.Parse(packet["Open"]), bool.Parse(packet["AttachReadOnly"]),
+                    bool.Parse(packet["Detach"]), !iso && bool.Parse(packet["Attach"]),
+                    !iso && (packet["Maintain"] == null ? current.Maintain : bool.Parse(packet["Maintain"])));
+                ServiceSettings.WriteMenus(classes, iso ? null : menu, iso ? menu : null);
+
+                ExplorerMenu Menu(string name) => packet[name] == null ? null : JsonSerializer.Deserialize<ExplorerMenu>(packet[name]);
+            } catch (InvalidOperationException) {
+                throw;
             } catch (Exception ex) {
-                Medo.Diagnostics.ErrorReport.SaveToTemp(ex);
-                throw new InvalidOperationException("Settings cannot be written.", ex);
+                throw new InvalidOperationException(packet.Operation == "RepairExplorer"
+                    ? "Explorer repair did not finish. Some commands may have been refreshed. Check the listed actions in Options."
+                    : "Explorer settings could not be saved.", ex);
             }
         }
 
-        private static void ReceivedWriteContextMenuIsoSettings(TinyPacket packet) {
-            try {
-                var action = packet["DefaultAction"] == null ? ServiceSettings.DefaultIsoAction
-                    : ServiceSettings.ParseDefaultExplorerAction(packet["DefaultAction"], iso: true);
-                var open = bool.Parse(packet["Open"]);
-                var attachReadOnly = bool.Parse(packet["AttachReadOnly"]);
-                var detach = bool.Parse(packet["Detach"]);
-                ServiceSettings.ContextMenuIsoOpen = open || action == ExplorerDefaultAction.Open;
-                ServiceSettings.ContextMenuIsoAttachReadOnly = attachReadOnly || action == ExplorerDefaultAction.AttachReadOnly;
-                ServiceSettings.ContextMenuIsoDetach = detach;
-                ServiceSettings.DefaultIsoAction = action;
-            } catch (Exception ex) {
-                Medo.Diagnostics.ErrorReport.SaveToTemp(ex);
-                throw new InvalidOperationException("Settings cannot be written.", ex);
-            }
-        }
-
-        private static void ReceivedWriteAutoAttachSettings(TinyPacket packet, PipeCaller caller) {
+        private static void ReceivedWriteAutoAttachSettings(TinyPacket packet, PipeCaller caller, bool validateOnly, bool requireIdentity) {
             try {
                 var oldList = ServiceSettings.AutoAttachVhdList;
                 var newList = GetFwoArray(packet["AutoAttachList"]);
-                foreach (var fwo in newList) { //anything new or changed must be accessible to the caller
-                    VsuxGuard.RefuseOrdinaryRoute(fwo.FileName);
-                    if (!Array.Exists(oldList, x => string.Equals(x.ToString(), fwo.ToString(), StringComparison.OrdinalIgnoreCase))) {
-                        using (caller.GuardFile(fwo.FileName, fwo.ReadOnly ? FileAccess.Read : FileAccess.ReadWrite, strictPaths: true)) { }
-                    }
+                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var fwo in newList) {
+                    if (!paths.Add(fwo.FileName)) { throw new ArgumentException("An image can only be listed once for auto-mount."); }
+                    var saved = Array.Find(oldList, x => string.Equals(x.FileName, fwo.FileName, StringComparison.OrdinalIgnoreCase));
+                    AttachHelper.PrepareAutoAttachEntry(fwo, saved, caller, requireIdentity);
                 }
                 foreach (var fwo in oldList) { //cannot remove other users' entries for files that still exist
-                    if (!Array.Exists(newList, x => string.Equals(x.FileName, fwo.FileName, StringComparison.OrdinalIgnoreCase)) && File.Exists(fwo.FileName)) {
+                    if (!paths.Contains(fwo.FileName) && File.Exists(fwo.FileName)) {
                         using (caller.GuardFile(fwo.FileName, FileAccess.Read)) { }
                     }
                 }
-                foreach (var fwo in newList) {
-                    if (!string.IsNullOrEmpty(fwo.MountFolder) && !Array.Exists(oldList, x => string.Equals(x.ToString(), fwo.ToString(), StringComparison.OrdinalIgnoreCase))) {
-                        using (caller.GuardMountFolder(fwo.MountFolder)) { }
-                    }
-                }
+                // Only the original caller can validate file and mount-folder access. Check again on save.
+                if (validateOnly) { return; }
                 ServiceSettings.AutoAttachVhdList = newList;
                 AuditLog.Succeeded("Auto-mount list", string.Join(" | ", Array.ConvertAll(newList, x => x.ToString())), null, caller.Name);
-            } catch (UnauthorizedAccessException ex) {
+            } catch (Exception ex) when (ex is UnauthorizedAccessException or ImageChangedException) {
                 throw new InvalidOperationException("Auto-attach list cannot be written.", ex);
             } catch (Exception ex) {
                 Medo.Diagnostics.ErrorReport.SaveToTemp(ex);
                 throw new InvalidOperationException("Auto-attach list cannot be written.", ex);
-            }
-        }
-
-        private static void ReceivedRegisterExtensionVhd() {
-            try {
-                ServiceSettings.ContextMenuVhd = true;
-            } catch (Exception ex) {
-                Medo.Diagnostics.ErrorReport.SaveToTemp(ex);
-                throw new InvalidOperationException("Settings cannot be written.", ex);
-            }
-        }
-
-        private static void ReceivedRegisterExtensionIso() {
-            try {
-                ServiceSettings.ContextMenuIso = true;
-            } catch (Exception ex) {
-                Medo.Diagnostics.ErrorReport.SaveToTemp(ex);
-                throw new InvalidOperationException("Settings cannot be written.", ex);
             }
         }
 

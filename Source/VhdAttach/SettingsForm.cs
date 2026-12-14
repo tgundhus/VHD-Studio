@@ -1,12 +1,16 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 using VhdAttachCommon;
 
 namespace VhdAttach {
     internal partial class SettingsForm : Form {
+        private ExplorerSettings InitialExplorerSettings;
+        private FileWithOptions[] InitialAutoAttach;
+        internal string SelectedImagePath { get; init; }
+
         public SettingsForm() {
             InitializeComponent();
             toolVhdOrder.Renderer = new Helper.ToolStripBorderlessSystemRenderer();
@@ -17,31 +21,32 @@ namespace VhdAttach {
         }
 
         private void SettingsForm_Load(object sender, EventArgs e) {
-            var isWindows8 = ((Environment.OSVersion.Version.Major * 1000000 + Environment.OSVersion.Version.Minor) >= 6000002); //show if equal to or higher than Windows 8
-            checkVhdDetachDrive.Visible = !(isWindows8);
-            checkIsoOpen.Visible = isWindows8;
-            checkIsoAttachReadOnly.Visible = isWindows8;
-            checkIsoDetach.Visible = isWindows8;
-            labelDefaultIso.Visible = isWindows8;
-            comboDefaultIso.Visible = isWindows8;
-
-            checkVhdOpen.Checked = ServiceSettings.ContextMenuVhdOpen;
-            checkVhdAttach.Checked = ServiceSettings.ContextMenuVhdAttach;
-            checkVhdAttachReadOnly.Checked = ServiceSettings.ContextMenuVhdAttachReadOnly;
-            checkVhdDetach.Checked = ServiceSettings.ContextMenuVhdDetach;
-            checkVhdDetachDrive.Checked = ServiceSettings.ContextMenuVhdDetachDrive;
-            checkVhdMaintain.Checked = ServiceSettings.ContextMenuVhdMaintain;
-            checkIsoOpen.Checked = ServiceSettings.ContextMenuIsoOpen;
-            checkIsoAttachReadOnly.Checked = ServiceSettings.ContextMenuIsoAttachReadOnly;
-            checkIsoDetach.Checked = ServiceSettings.ContextMenuIsoDetach;
-            comboDefaultVhd.SelectedIndex = (int)ServiceSettings.DefaultVhdAction;
-            var isoAction = ServiceSettings.DefaultIsoAction;
-            comboDefaultIso.SelectedIndex = isoAction == ExplorerDefaultAction.Open ? 1
-                : isoAction == ExplorerDefaultAction.AttachReadOnly ? 2 : 0;
-            foreach (var fwo in ServiceSettings.AutoAttachVhdList) {
-                listAutoAttach.Items.Add(new ListViewVhdItem(fwo));
+            checkVhdDetachDrive.Visible = false; // Legacy, unsupported on Windows 8 and later.
+            InitialExplorerSettings = ExplorerSettings.ReadMachine();
+            var vhd = InitialExplorerSettings.Vhd;
+            var iso = InitialExplorerSettings.Iso;
+            checkVhdOpen.Checked = vhd.Open;
+            checkVhdAttach.Checked = vhd.Attach;
+            checkVhdAttachReadOnly.Checked = vhd.AttachReadOnly;
+            checkVhdDetach.Checked = vhd.Detach;
+            checkVhdMaintain.Checked = vhd.Maintain;
+            checkIsoOpen.Checked = iso.Open;
+            checkIsoAttachReadOnly.Checked = iso.AttachReadOnly;
+            checkIsoDetach.Checked = iso.Detach;
+            comboDefaultVhd.SelectedIndex = (int)vhd.Action;
+            comboDefaultIso.SelectedIndex = iso.Action == ExplorerDefaultAction.Open ? 1
+                : iso.Action == ExplorerDefaultAction.AttachReadOnly ? 2 : 0;
+            ShowAssociationStatus(InitialExplorerSettings, warn: false);
+            InitialAutoAttach = ServiceSettings.AutoAttachVhdList;
+            var selected = FileWithOptionsCollection.FindEntry(InitialAutoAttach, SelectedImagePath);
+            foreach (var fwo in InitialAutoAttach) {
+                var item = new ListViewVhdItem(fwo);
+                listAutoAttach.Items.Add(item);
+                if (fwo == selected) {
+                    item.Selected = item.Focused = true;
+                    item.EnsureVisible();
+                }
             }
-            btnRegisterExtensionVhd.Visible = !ServiceSettings.ContextMenuVhd;
 
             toolVhdOrder.Size = new Size(toolVhdOrder.ImageScalingSize.Width + toolVhdOrder.ImageScalingSize.Width / 2, listAutoAttach.Height);
             toolVhdOrder.Location = new Point(groupAutoAttach.ClientSize.Width - toolVhdOrder.Width - SystemInformation.BorderSize.Width, toolVhdOrder.Top);
@@ -49,42 +54,62 @@ namespace VhdAttach {
             SettingsForm_Resize(null, null);
         }
 
+        private string[] GetAutoAttachSettings() =>
+            listAutoAttach.Items.Cast<ListViewVhdItem>().Select(item => item.GetSettingFileName()).ToArray();
+
+        private ExplorerSettings GetExplorerSettings() {
+            var vhd = new ExplorerMenu((ExplorerDefaultAction)comboDefaultVhd.SelectedIndex, checkVhdOpen.Checked,
+                checkVhdAttachReadOnly.Checked, checkVhdDetach.Checked, checkVhdAttach.Checked, checkVhdMaintain.Checked, checkVhdDetachDrive.Checked);
+            var isoAction = comboDefaultIso.SelectedIndex switch {
+                1 => ExplorerDefaultAction.Open, 2 => ExplorerDefaultAction.AttachReadOnly, _ => ExplorerDefaultAction.WindowsDefault,
+            };
+            var iso = new ExplorerMenu(isoAction, checkIsoOpen.Checked, checkIsoAttachReadOnly.Checked, checkIsoDetach.Checked);
+            return new ExplorerSettings(vhd, iso);
+        }
+
+        private bool ShowAssociationStatus(ExplorerSettings settings, bool warn) {
+            var failures = settings.CheckDefaults(ExplorerSettings.QueryCommand, warn ? ExplorerSettings.ReadMachine() : settings);
+            bool mismatch = failures.Length > 0;
+            labelDefaultHint.ForeColor = mismatch ? Ui.Danger : SystemColors.ControlText;
+            labelDefaultHint.Text = mismatch
+                ? "Open Explorer diagnostics to check which actions Windows will use."
+                : "Explorer changes apply to all users and require administrator approval.";
+            if (mismatch && warn) {
+                Medo.MessageBox.ShowWarning(this, "Windows could not confirm the selected double-click actions.\n\n" + failures
+                    + "\nCheck Settings → Apps → Default apps for the listed extensions. Your Windows choices were preserved.");
+            }
+            return !mismatch;
+        }
+
+        private bool ApplyExplorerChanges(ExplorerSettings changes) {
+            if (!changes.HasChanges) { return true; }
+            try {
+                return changes.Apply(this);
+            } finally {
+                ExplorerSettings.NotifyExplorer();
+            }
+        }
+
         private void buttonOk_Click(object sender, EventArgs e) {
             try {
+                this.DialogResult = DialogResult.None;
                 this.Cursor = Cursors.WaitCursor;
 
-                var vhds = new List<string>();
-                foreach (ListViewVhdItem item in listAutoAttach.Items) {
-                    vhds.Add(item.GetSettingFileName());
-                }
-                var resVhd = PipeClient.WriteContextMenuVhdSettings(checkVhdOpen.Checked, checkVhdAttach.Checked, checkVhdAttachReadOnly.Checked,
-                    checkVhdDetach.Checked, checkVhdDetachDrive.Checked, checkVhdMaintain.Checked, (ExplorerDefaultAction)comboDefaultVhd.SelectedIndex);
-                if (resVhd.IsError) {
-                    this.DialogResult = DialogResult.None;
-                    Medo.MessageBox.ShowError(this, resVhd.Message);
-                }
+                var selected = GetExplorerSettings();
+                var changes = selected.ChangesSince(InitialExplorerSettings);
+                var vhds = GetAutoAttachSettings();
+                var changedList = vhds.SequenceEqual(InitialAutoAttach.Select(entry => entry.ToString())) ? null : vhds;
+                if (!changes.SaveOptions(changedList, PipeClient.ValidateAutoAttachSettings, () => {
+                    if (!ApplyExplorerChanges(changes)) { return false; }
+                    InitialExplorerSettings = selected;
+                    return true;
+                }, PipeClient.WriteAutoAttachSettings, error => Medo.MessageBox.ShowError(this, error))) { return; }
 
-                var isWindows8 = ((Environment.OSVersion.Version.Major * 1000000 + Environment.OSVersion.Version.Minor) >= 6000002); //show if equal to or higher than Windows 8
-                if (isWindows8) {
-                    var isoAction = comboDefaultIso.SelectedIndex == 1 ? ExplorerDefaultAction.Open
-                        : comboDefaultIso.SelectedIndex == 2 ? ExplorerDefaultAction.AttachReadOnly : ExplorerDefaultAction.WindowsDefault;
-                    var resIso = PipeClient.WriteContextMenuIsoSettings(checkIsoOpen.Checked, checkIsoAttachReadOnly.Checked, checkIsoDetach.Checked, isoAction);
-                    if (resIso.IsError) {
-                        this.DialogResult = DialogResult.None;
-                        Medo.MessageBox.ShowError(this, resIso.Message);
-                    }
-                }
-                var resAA = PipeClient.WriteAutoAttachSettings(vhds.ToArray());
-                if (resAA.IsError) {
-                    this.DialogResult = DialogResult.None;
-                    Medo.MessageBox.ShowError(this, resAA.Message);
-                }
-            } catch (IOException ex) {
-                this.DialogResult = DialogResult.None;
-                Messages.ShowServiceIOException(this, ex);
+                ShowAssociationStatus(selected, warn: true);
+                this.DialogResult = DialogResult.OK;
+            } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception) {
+                Medo.MessageBox.ShowError(this, "Could not confirm the saved settings. Reopen Options to check them.\n\n" + ex.Message);
             } finally {
-                // Notify in the interactive user's session, rather than the service's session.
-                SHChangeNotify(0x08000000, 0x2000, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT
                 this.Cursor = Cursors.Default;
             }
         }
@@ -104,12 +129,11 @@ namespace VhdAttach {
             checkBox.Enabled = !isDefault;
         }
 
-        [System.Runtime.InteropServices.DllImport("shell32.dll")]
-        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
-
 
         private void SettingsForm_Resize(object sender, EventArgs e) {
-            listAutoAttach.Columns[0].Width = listAutoAttach.ClientSize.Width - SystemInformation.VerticalScrollBarWidth;
+            var available = listAutoAttach.ClientSize.Width - SystemInformation.VerticalScrollBarWidth;
+            columnIdentity.Width = Math.Max(0, available * 2 / 5);
+            columnFileName.Width = Math.Max(0, available - columnIdentity.Width);
         }
 
         private void buttonMoveVhdUp_Click(object sender, EventArgs e) {
@@ -147,25 +171,32 @@ namespace VhdAttach {
         }
 
         private void buttonVhdReadOnly_Click(object sender, EventArgs e) {
-            if (listAutoAttach.FocusedItem != null) {
-                var item = (ListViewVhdItem)listAutoAttach.FocusedItem;
+            if (SelectedAutoAttachItem is { } item) {
                 item.IsReadOnly = !item.IsReadOnly;
             }
         }
 
-        private void listAutoAttach_SelectedIndexChanged(object sender, EventArgs e) {
-            if (listAutoAttach.FocusedItem != null) {
-                buttonVhdRemove.Enabled = true;
-                buttonMoveVhdUp.Enabled = (listAutoAttach.FocusedItem.Index > 0);
-                buttonMoveVhdDown.Enabled = (listAutoAttach.FocusedItem.Index < (listAutoAttach.Items.Count - 1));
-                buttonVhdReadOnly.Enabled = true;
-                buttonVhdReadOnly.Checked = ((ListViewVhdItem)(listAutoAttach.FocusedItem)).IsReadOnly;
-            } else {
-                buttonVhdRemove.Enabled = false;
-                buttonMoveVhdUp.Enabled = false;
-                buttonMoveVhdDown.Enabled = false;
-                buttonVhdReadOnly.Enabled = false;
+        private ListViewVhdItem SelectedAutoAttachItem =>
+            listAutoAttach.SelectedItems.Count == 1 ? (ListViewVhdItem)listAutoAttach.SelectedItems[0] : null;
+
+        private void buttonConfirmImage_Click(object sender, EventArgs e) {
+            try {
+                SelectedAutoAttachItem?.ConfirmImage(question => Medo.MessageBox.ShowQuestion(this, question,
+                    MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
+            } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
+                Medo.MessageBox.ShowError(this, "Could not confirm the image. Reopen Options to check it again.\n\n" + ex.Message);
             }
+            listAutoAttach_SelectedIndexChanged(null, null);
+        }
+
+        private void listAutoAttach_SelectedIndexChanged(object sender, EventArgs e) {
+            var item = SelectedAutoAttachItem;
+            buttonVhdRemove.Enabled = item != null;
+            buttonMoveVhdUp.Enabled = item?.Index > 0;
+            buttonMoveVhdDown.Enabled = item?.Index < listAutoAttach.Items.Count - 1;
+            buttonVhdReadOnly.Enabled = item != null && !item.IsIso;
+            buttonVhdReadOnly.Checked = item != null && (item.IsReadOnly || item.IsIso);
+            buttonConfirmImage.Enabled = item?.CanConfirmIdentity == true;
         }
 
         private void listAutoAttach_PreviewKeyDown(object sender, PreviewKeyDownEventArgs e) {
@@ -189,23 +220,25 @@ namespace VhdAttach {
                 dialog.CheckPathExists = true;
                 dialog.Multiselect = true;
                 dialog.ShowReadOnly = false;
-                dialog.Filter = "Virtual Disk (*.vhd)|*.vhd|All files (*.*)|*.*";
+                dialog.Filter = "Virtual disks and images (*.vhd; *.vhdx; *.iso)|*.vhd;*.vhdx;*.iso|All files (*.*)|*.*";
                 if (dialog.ShowDialog(this) == DialogResult.OK) {
-                    listAutoAttach.BeginUpdate();
-                    ListViewItem item = null;
+                    ListViewVhdItem item = null;
                     foreach (var file in dialog.FileNames) {
-                        ListViewItem duplicate = null;
-                        foreach (ListViewVhdItem oldItem in listAutoAttach.Items) {
-                            if (string.Compare(file, oldItem.FileName, StringComparison.CurrentCultureIgnoreCase) == 0) {
-                                duplicate = oldItem;
-                                break;
+                        try {
+                            var path = PathHelper.ToServicePath(file);
+                            var existing = listAutoAttach.Items.Cast<ListViewVhdItem>().FirstOrDefault(row =>
+                                string.Equals(row.FileName, path, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(row.FileName, file, StringComparison.OrdinalIgnoreCase));
+                            if (existing != null) {
+                                item = existing;
+                                continue;
                             }
-                        }
-                        if (duplicate == null) {
-                            item = new ListViewVhdItem(new FileWithOptions(file));
+                            // Removing and re-adding in one edit must not bypass the confirmation prompt.
+                            var original = FileWithOptionsCollection.FindEntry(InitialAutoAttach, file);
+                            item = new ListViewVhdItem(original ?? FileWithOptionsCollection.NewEntry(path), isNew: original == null);
                             listAutoAttach.Items.Add(item);
-                        } else {
-                            item = duplicate;
+                        } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
+                            Medo.MessageBox.ShowError(this, $"Could not add {file} for auto-mount.\n\n{ex.Message}");
                         }
                     }
                     if (item != null) {
@@ -213,7 +246,6 @@ namespace VhdAttach {
                         item.Selected = true;
                         listAutoAttach.EnsureVisible(item.Index);
                     }
-                    listAutoAttach.EndUpdate();
                 }
             }
         }
@@ -239,13 +271,28 @@ namespace VhdAttach {
             }
         }
 
-        private void btnRegisterExtensionVhd_Click(object sender, EventArgs e) {
-            var res = PipeClient.RegisterExtensionVhd();
-            if (res.IsError) {
-                Medo.MessageBox.ShowError(this, res.Message);
-            }
-            this.DialogResult = DialogResult.OK;
+        private void btnExplorerDiagnostics_Click(object sender, EventArgs e) {
+            using var dialog = new ExplorerDiagnosticsForm();
+            dialog.ShowDialog(this);
         }
 
+        private void btnRepairExplorer_Click(object sender, EventArgs e) {
+            if (GetExplorerSettings() != InitialExplorerSettings) {
+                Medo.MessageBox.ShowInformation(this, "Save your new Explorer actions first, then reopen Options to repair the saved commands.");
+                return;
+            }
+            if (Medo.MessageBox.ShowQuestion(this,
+                "Refresh the saved VHD Studio commands for all users? Your Windows default app choices and auto-mount list will be preserved.",
+                MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
+            try {
+                if (!ApplyExplorerChanges(new ExplorerSettings(Repair: true))) { return; }
+                var saved = ExplorerSettings.ReadMachine();
+                if (ShowAssociationStatus(saved, warn: true)) {
+                    Medo.MessageBox.ShowInformation(this, "Explorer integration was refreshed. Windows confirmed the saved actions for this account.");
+                }
+            } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) {
+                Medo.MessageBox.ShowError(this, "Could not confirm Explorer repair. Reopen Options before trying again.\n\n" + ex.Message);
+            }
+        }
     }
 }

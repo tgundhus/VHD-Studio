@@ -180,18 +180,24 @@ namespace VhdAttachTest {
         }
 
         [TestMethod()]
-        public void Convert_Cancelled_LeavesNoPartialFile() {
+        public void Convert_Cancelled_ReportsAnyRemainingOutputAndPreservesSource() {
             using (var disk = ScratchDisk.Create()) {
-                var destination = ScratchDisk.NewPath();
+                var before = ScratchDisk.HashFile(disk.FileName);
+                using var output = ScratchDisk.Open(ScratchDisk.NewPath());
+                var destination = output.FileName;
                 using (var cts = new CancellationTokenSource()) {
                     var progress = new SyncProgress(_ => cts.Cancel());
                     try {
                         VirtualDiskImage.Convert(disk.FileName, destination, true, 0, progress, cts.Token);
-                        File.Delete(destination); //finished before cancellation took effect: complete, verified copy
+                        Assert.IsTrue(File.Exists(destination)); // finished before cancellation
                     } catch (OperationCanceledException) {
-                        Assert.IsFalse(File.Exists(destination), "Cancelled conversion must not leave a partial disk.");
+                        Assert.IsFalse(File.Exists(destination), "An unverified destination must be reported.");
+                    } catch (IOException error) when (error.InnerException is OperationCanceledException) {
+                        StringAssert.Contains(error.Message, destination);
+                        Assert.IsTrue(File.Exists(destination));
                     }
                 }
+                Assert.AreEqual(before, ScratchDisk.HashFile(disk.FileName));
             }
         }
 

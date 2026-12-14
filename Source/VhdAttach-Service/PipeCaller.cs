@@ -122,6 +122,12 @@ namespace VhdAttachService {
             }
         }
 
+        public void AuthorizeExplorerChange(string operation) {
+            if (operation is "WriteExplorerSettings" or "RepairExplorer" or "WriteContextMenuVhdSettings" or "WriteContextMenuIsoSettings" or "RegisterExtensionVhd" or "RegisterExtensionIso") {
+                DemandAdministrator("Changing Explorer settings for all users");
+            }
+        }
+
         public void DemandAdministrator(string operation) {
             if (!this.IsAdministrator) {
                 throw new UnauthorizedAccessException(operation + " requires administrator rights (run elevated).");

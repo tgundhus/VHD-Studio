@@ -2,8 +2,9 @@ using System;
 using System.ComponentModel;
 using System.Drawing;
 using System.IO;
-using System.Threading;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
 using VirtualHardDiskImage;
 
 namespace VhdAttach {
@@ -11,6 +12,8 @@ namespace VhdAttach {
 
         public CreateFixedDiskForm(string fileName, long sizeInBytes, bool isVhdX) {
             InitializeComponent();
+            // Let the worker finish cleanup and report any retained file before the dialog closes.
+            btnCancel.DialogResult = DialogResult.None;
             this.Font = SystemFonts.MessageBoxFont;
 
             this.FileName = fileName;
@@ -29,7 +32,7 @@ namespace VhdAttach {
         }
 
         private void Form_FormClosing(object sender, FormClosingEventArgs e) {
-            if (e.CloseReason == CloseReason.UserClosing) {
+            if (e.CloseReason == CloseReason.UserClosing && bgw.IsBusy) {
                 btnCancel.PerformClick();
                 e.Cancel = true;
                 Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.Error);
@@ -49,7 +52,7 @@ namespace VhdAttach {
                     return;
                 }
             } else {
-                if (CreateVhd() == false) {
+                if (!CreateVhd(this.FileName, this.SizeInBytes, () => bgw.CancellationPending, bgw.ReportProgress)) {
                     e.Cancel = true;
                     return;
                 }
@@ -71,7 +74,10 @@ namespace VhdAttach {
         }
 
         private void bgw_RunWorkerCompleted(object sender, System.ComponentModel.RunWorkerCompletedEventArgs e) {
-            if (e.Cancelled) {
+            if (e.Error != null) {
+                Medo.MessageBox.ShowError(this, "Virtual disk cannot be created.\n\n" + e.Error.Message);
+                this.DialogResult = DialogResult.Cancel;
+            } else if (e.Cancelled) {
                 this.DialogResult = DialogResult.Cancel;
             } else {
                 this.DialogResult = DialogResult.OK;
@@ -85,30 +91,23 @@ namespace VhdAttach {
         }
 
 
-        private bool CreatedFile;
-
-        private bool CreateVhd() {
-            this.CreatedFile = false;
-            try {
-                return this.CreateVhdCore();
-            } catch {
-                if (this.CreatedFile) { //only ever remove the partial file this method created
-                    try { File.Delete(this.FileName); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                }
-                throw;
+        internal static bool CreateVhd(string path, long size, Func<bool> cancelled, Action<int> reportProgress) {
+            // Request DELETE at creation. Only this exact handle may discard an incomplete VHD.
+            const uint readWriteDelete = 0xC0010000, writeThrough = 0x80000000, openReparsePoint = 0x00200000;
+            using var output = Native.CreateFile(Path.GetFullPath(path), readWriteDelete, FileShare.None, IntPtr.Zero,
+                FileMode.CreateNew, writeThrough | openReparsePoint, IntPtr.Zero);
+            if (output.IsInvalid) {
+                var error = new Win32Exception();
+                throw new IOException($"Could not create '{path}'. {error.Message}", error);
             }
-        }
-
-        private bool CreateVhdCore() {
-            using (var stream = new FileStream(this.FileName, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.WriteThrough)) {
-                this.CreatedFile = true;
-                ReFS.RemoveIntegrityStream(stream.SafeFileHandle);
+            try {
+                ReFS.RemoveIntegrityStream(output);
 
                 var footer = new HardDiskFooter();
                 footer.BeginUpdate();
                 footer.CreatorApplication = VhdCreatorApplication.JosipMedvedVhdAttach;
                 footer.CreatorVersion = Medo.Reflection.EntryAssembly.Version;
-                footer.SetSize((UInt64)this.SizeInBytes);
+                footer.SetSize((UInt64)size);
                 footer.OriginalSize = footer.CurrentSize;
                 footer.DiskType = VhdDiskType.FixedHardDisk;
 
@@ -116,26 +115,30 @@ namespace VhdAttach {
 
                 var lastReport = DateTime.UtcNow;
                 byte[] buffer = new byte[Settings.WriteBufferSize];
-                ulong remaining = footer.CurrentSize;
-                while (remaining > 0) {
-                    if (bgw.CancellationPending) {
-                        stream.Dispose();
-                        File.Delete(this.FileName);
-                        return false;
-                    }
-                    ulong count = (ulong)buffer.Length;
-                    if ((ulong)count > remaining) { count = remaining; }
-                    stream.Write(buffer, 0, (int)count);
-                    remaining -= count;
+                long offset = 0, length = (long)footer.CurrentSize;
+                while (offset < length) {
+                    if (cancelled()) { throw new OperationCanceledException(); }
+                    int count = (int)Math.Min(buffer.Length, length - offset);
+                    RandomAccess.Write(output, buffer.AsSpan(0, count), offset);
+                    offset += count;
                     if (lastReport.AddSeconds(1) < DateTime.UtcNow) {
-                        bgw.ReportProgress(100 - (int)(remaining * 100 / footer.CurrentSize));
+                        reportProgress((int)(offset * 100 / length));
                         lastReport = DateTime.UtcNow;
                     }
                 }
-                buffer = footer.Bytes;
-                stream.Write(buffer, 0, buffer.Length);
+                if (cancelled()) { throw new OperationCanceledException(); }
+                RandomAccess.Write(output, footer.Bytes, offset);
+                return true;
+            } catch (Exception error) {
+                const int fileDispositionInfo = 4;
+                byte delete = 1;
+                if (!Native.SetFileInformationByHandle(output, fileDispositionInfo, ref delete, 1)) {
+                    var cleanup = new Win32Exception();
+                    throw new IOException($"{error.Message}\n\nAn incomplete disk may remain at '{path}'. Do not mount it. {cleanup.Message}", error);
+                }
+                if (error is OperationCanceledException) { return false; }
+                throw;
             }
-            return true;
         }
 
         private bool CreateVhdX() {
@@ -147,7 +150,7 @@ namespace VhdAttach {
                 try {
                     VhdAttachCommon.VirtualDiskImage.Create(this.FileName, this.SizeInBytes, true, progress, cancellation.Token);
                 } catch (System.OperationCanceledException) {
-                    return false; //partial file already removed
+                    return false;
                 }
             }
             return true;
@@ -157,6 +160,15 @@ namespace VhdAttach {
             private readonly System.Action<VhdAttachCommon.VirtualDiskProgress> Handler;
             public SyncProgress(System.Action<VhdAttachCommon.VirtualDiskProgress> handler) { this.Handler = handler; }
             public void Report(VhdAttachCommon.VirtualDiskProgress value) => this.Handler(value);
+        }
+
+        private static class Native {
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            internal static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
+                FileMode disposition, uint flags, IntPtr template);
+
+            [DllImport("kernel32.dll", SetLastError = true)]
+            internal static extern bool SetFileInformationByHandle(SafeFileHandle handle, int type, ref byte info, uint size);
         }
     }
 }

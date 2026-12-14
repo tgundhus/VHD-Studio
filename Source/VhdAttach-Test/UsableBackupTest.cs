@@ -49,6 +49,33 @@ namespace VhdAttachTest {
         }
 
         [TestMethod()]
+        public void LocalMaintenance_ReopensAndProtectsARealResumedImageInACompressedFolder() {
+            var source = PathGuard.GetLongPath(NewDisk(this.Folder, "original.vhdx"));
+            var folder = PathGuard.GetLongPath(Directory.CreateDirectory(Path.Combine(this.Folder, "resume")).FullName);
+            Compact("/c /q \"" + folder + "\"");
+            var backup = Path.Combine(folder, "resumed.vhdx");
+            var original = Hash(source);
+            using var cancel = new CancellationTokenSource();
+            using (var first = new MaintenanceSelection(source)) {
+                Assert.ThrowsExactly<OperationCanceledException>(() => first.CreateBackup(source, backup, new Pause(cancel), cancel.Token));
+                Assert.IsFalse(first.HasVerifiedBackup);
+            }
+            using var next = new MaintenanceSelection(source);
+            var digest = next.CreateBackup(source, backup, null, default, resume: true);
+            Assert.IsTrue(next.HasVerifiedBackup);
+            Assert.AreEqual(original, digest);
+            Assert.AreEqual(original, Hash(backup));
+            Assert.AreEqual(original, Hash(source));
+            Assert.IsNull(PlainFile.GetProblem(backup));
+            Assert.AreEqual("VHDX", VirtualDiskImage.GetDetails(backup).Format);
+            Assert.ThrowsExactly<IOException>(() => File.OpenHandle(backup, FileMode.Open, FileAccess.Write, FileShare.ReadWrite).Dispose());
+        }
+
+        private sealed class Pause(CancellationTokenSource cancel) : IProgress<VirtualDiskProgress> {
+            public void Report(VirtualDiskProgress progress) => cancel.Cancel();
+        }
+
+        [TestMethod()]
         public void Test_BackupIntoCompressedFolder_IsUsableVirtualDisk() {
             var source = NewDisk(this.Folder, "source.vhdx");
             var compressed = Directory.CreateDirectory(Path.Combine(this.Folder, "compressed")).FullName;

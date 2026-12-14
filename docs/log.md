@@ -187,3 +187,69 @@ Read this when you want to know what changed in the documentation and when. Appe
   [changelog](../CHANGELOG.md) for directory-changing upgrades, verification of the recorded
   previous service path, and independent uninstall cleanup of VHD/VHDX and ISO default verbs.
   Documented the regression that upgrades into a new directory and uninstalls using its own log.
+
+## 2026-10-31
+- Updated [VSUX.md](VSUX.md), [SAFETY.md](SAFETY.md), [README.md](../README.md),
+  [the website](../site/index.html) and the Unreleased [changelog](../CHANGELOG.md) for recovery
+  offered when VSUX Attach fails because of a pending VHDX log. Recovery creates and verifies
+  a full new VHDX copy, preserves the source, replays only the copy through Windows offline,
+  and attaches the recovered copy read-only. Documented copy space, cancellation boundaries,
+  preserved completed copies after replay failure, and the standalone tool's continued pending-log refusal.
+- Clarified safe physical-drive removal, the difference between unlocked and mounted, and
+  recovery limits for writes that never reached storage. The visible FAQ and its JSON-LD are unchanged.
+- Extended [VSUX recovery](VSUX.md), [SAFETY.md](SAFETY.md), [README.md](../README.md),
+  [the website](../site/index.html) and the Unreleased [changelog](../CHANGELOG.md) for the explicit
+  in-place native replay after a verified metadata snapshot when Attach fails for a pending log
+  on VSUX or ordinary VHDX, retaining source-preserving full verified copy recovery for VSUX. Documented variable
+  snapshot coverage and size, source identity/hash checks before writes, post-repair snapshots/report,
+  read-only attachment after repair, no automatic metadata rollback, and that a metadata snapshot
+  is not a full backup or guaranteed undo.
+- Updated the visible pending-log FAQ and its matching JSON-LD for explicitly confirmed repair
+  after interactive ordinary VHDX Attach stops before service replay. Documented the **REPLAY**
+  confirmation, configurable `%LOCALAPPDATA%\VHD Studio\Recovery` snapshot root, and unchanged
+  full-backup Maintenance route and boot-time/noninteractive service policy.
+- Matched [README.md](../README.md), [the website](../site/index.html), [VSUX.md](VSUX.md)
+  and [SAFETY.md](SAFETY.md) to the final Soft protection recovery actions and elevated **REPLAY**
+  confirmation. Recorded SHA-256 snapshot reread verification without claiming cache bypass,
+  the displayed completed snapshot folder, and conservative in-place limits for journal/snapshot
+  sizes, differencing disks, source growth and write targets outside captured declared regions.
+
+## 2026-12-13
+- Updated [Explorer actions](product/explorer.md), [safety](SAFETY.md), [README](../README.md),
+  [the website](../site/index.html) and the [Unreleased changelog](../CHANGELOG.md) for
+  administrator approval, per-extension command checks and the registered Open with handler.
+- Documented pending-log detection before Windows opens a VHDX, retention of the verified
+  pre-replay copy and its pending log, and the single read-only retry. Updated the matching FAQ
+  and JSON-LD. [VSUX recovery](VSUX.md) also covers busy images, background inspection and
+  preserving the selected backup folder through elevation.
+- Clarified in [safety](SAFETY.md) that a checksum-verified full copy is retained even
+  when Windows cannot open it as a virtual disk.
+- Updated [safety](SAFETY.md), [README](../README.md), [the website](../site/index.html)
+  and the [Unreleased changelog](../CHANGELOG.md) for startup skips on pending logs,
+  backup identity checks, cancellation and detach outcomes. Matched the startup FAQ and
+  JSON-LD. Updated [VSUX recovery](VSUX.md) for lock status after repair and
+  [Explorer actions](product/explorer.md) for registration repair, legacy migration and
+  preserved associations.
+  Documented the EFS folder restriction and clarified that full-copy verification bypasses
+  the file cache where supported. The changelog also covers Options save failures and
+  startup from long installation paths.
+
+## 2026-12-14
+- Updated [safety](SAFETY.md), [VSUX recovery](VSUX.md), [Explorer actions](product/explorer.md),
+  [README](../README.md), [the website](../site/index.html) and the [Unreleased changelog](../CHANGELOG.md)
+  for USB removal, interrupted sessions, resumable backups, Recovery Center, strict data safety
+  and Explorer diagnostics. Updated the visible startup and recovery FAQs and their JSON-LD.
+- Clarified when in-place recovery creates an interrupted-session record and how Recovery
+  Center finds saved hashes after a drive letter or filename changes in [safety](SAFETY.md).
+- Updated [safety](SAFETY.md), [VSUX recovery](VSUX.md), [README](../README.md),
+  [the website](../site/index.html) and the [Unreleased changelog](../CHANGELOG.md)
+  for verified detach, session checks before offline changes, renamed VSUX files,
+  resumable Maintenance backups and VSUX copies, and protected verification receipts.
+  Matched the visible recovery FAQ and JSON-LD.
+- Updated [safety](SAFETY.md), [VSUX recovery](VSUX.md), [README](../README.md),
+  [the website](../site/index.html) and the [Unreleased changelog](../CHANGELOG.md)
+  for VSUX relocking after an interruption, startup image identity checks, incomplete
+  creation and conversion output, continuing a verified copy before replay and checking
+  backup destinations. Synchronized the startup and upgrade FAQs with their JSON-LD.
+- Documented the service compatibility check for saving startup image identities in
+  [safety](SAFETY.md#startup-auto-mount).

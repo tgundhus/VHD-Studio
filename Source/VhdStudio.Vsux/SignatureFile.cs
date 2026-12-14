@@ -6,6 +6,11 @@ using Microsoft.Win32.SafeHandles;
 
 namespace VhdStudio.Vsux;
 
+/// <summary>The image must be recovered explicitly before a normal VSUX operation can continue.</summary>
+public sealed class PendingVhdxLogException : IOException {
+    public PendingVhdxLogException() : base("The VHDX has a pending log. Attach offers repair after a verified metadata snapshot, or recovery to a full VHDX copy.") { }
+}
+
 /// <summary>The only raw image writer. All writes are exactly eight bytes at offset zero.</summary>
 internal sealed class SignatureFile : IDisposable {
     internal const int SnapshotSize = 1024 * 1024;
@@ -16,7 +21,10 @@ internal sealed class SignatureFile : IDisposable {
     private readonly bool exclusive;
     public Guid DiskId { get; private set; }
     public bool IsLocked { get; private set; }
+    public bool HasNormalSignature => Read(0, 8).AsSpan().SequenceEqual(Normal);
+    public bool NeedsLogReplay { get; private set; }
     public long Length { get; }
+    internal DateTime LastWriteTimeUtc => File.GetLastWriteTimeUtc(stream.SafeFileHandle);
     public string FileIdentity { get; }
     public byte[]? EmbeddedPasswordRecord { get; private set; }
 
@@ -24,11 +32,7 @@ internal sealed class SignatureFile : IDisposable {
         this.stream = stream;
         this.exclusive = exclusive;
         Length = stream.Length;
-        if (!Native.GetFileInformationByHandle(stream.SafeFileHandle, out var info)) { throw new Win32Exception(); }
-        if (info.NumberOfLinks != 1 || (info.Attributes & (0x10u | 0x400u | 0x800u | 0x4000u | 0x200u)) != 0) {
-            throw new IOException("Use an ordinary, uncompressed local file without links, encryption or sparse storage.");
-        }
-        FileIdentity = $"{info.VolumeSerialNumber:X8}:{info.FileIndexHigh:X8}{info.FileIndexLow:X8}";
+        FileIdentity = Identify(stream);
         if (Length < SnapshotSize) { throw new InvalidDataException("The image is too short to contain a VHDX header section."); }
         var signature = Read(0, 8);
         IsLocked = signature.AsSpan().SequenceEqual(Masked);
@@ -38,17 +42,20 @@ internal sealed class SignatureFile : IDisposable {
         ValidateStructure(allowPendingLog, readPasswordRecord: !allowDamagedSignature);
     }
 
-    public static SignatureFile Open(string path, bool allowDamagedSignature = false, bool allowPendingLog = false, bool exclusive = true, bool allowRename = false) {
+    public static SignatureFile Open(string path, bool allowDamagedSignature = false, bool allowPendingLog = false, bool exclusive = true, bool allowRename = false, bool readOnly = false) {
         var fullPath = ValidatePath(path);
         FileStream stream;
         if (allowRename) {
-            if (!exclusive) { throw new ArgumentException("A rename requires exclusive access."); }
+            if (!exclusive || readOnly) { throw new ArgumentException("A rename requires exclusive write access."); }
             var handle = Native.CreateFile(fullPath, 0xC0010000, 0, IntPtr.Zero, 3, 0x80000000 | 0x00200000, IntPtr.Zero);
             if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error, "Open the image exclusively for rename: " + new Win32Exception(error).Message); }
             try { stream = new FileStream(handle, FileAccess.ReadWrite); } catch { handle.Dispose(); throw; }
         } else {
-            stream = new FileStream(fullPath, FileMode.Open, exclusive ? FileAccess.ReadWrite : FileAccess.Read,
-                exclusive ? FileShare.None : FileShare.ReadWrite, 4096, exclusive ? FileOptions.WriteThrough : FileOptions.None);
+            // A shared read-only inspection allows other readers but excludes live writers.
+            // Status, detach and native operations still need to share with the Windows provider.
+            var share = exclusive ? FileShare.None : readOnly ? FileShare.Read : FileShare.ReadWrite;
+            stream = new FileStream(fullPath, FileMode.Open, exclusive && !readOnly ? FileAccess.ReadWrite : FileAccess.Read,
+                share, 4096, exclusive && !readOnly ? FileOptions.WriteThrough : FileOptions.None);
         }
         try {
             var finalPath = new StringBuilder(32768);
@@ -59,6 +66,14 @@ internal sealed class SignatureFile : IDisposable {
             }
             return new SignatureFile(stream, allowDamagedSignature, allowPendingLog, exclusive);
         } catch { stream.Dispose(); throw; }
+    }
+
+    internal static string Identify(FileStream stream) {
+        if (!Native.GetFileInformationByHandle(stream.SafeFileHandle, out var info)) { throw new Win32Exception(); }
+        if (info.NumberOfLinks != 1 || (info.Attributes & (0x10u | 0x400u | 0x800u | 0x4000u | 0x200u)) != 0) {
+            throw new IOException("Use an ordinary, uncompressed local file without links, encryption or sparse storage.");
+        }
+        return $"{info.VolumeSerialNumber:X8}:{info.FileIndexHigh:X8}{info.FileIndexLow:X8}";
     }
 
     public static string ValidatePath(string path) {
@@ -99,7 +114,7 @@ internal sealed class SignatureFile : IDisposable {
     public byte[] Snapshot() => Read(0, SnapshotSize);
 
     public void MoveTo(string destination) {
-        if (!exclusive) { throw new InvalidOperationException("An exclusive file handle is required to rename the image."); }
+        if (!exclusive || !stream.CanWrite) { throw new InvalidOperationException("An exclusive write handle is required to rename the image."); }
         var target = ValidatePath(destination);
         var name = Encoding.Unicode.GetBytes(target);
         var rootOffset = IntPtr.Size == 8 ? 8 : 4;
@@ -124,7 +139,7 @@ internal sealed class SignatureFile : IDisposable {
     }
 
     public void SetLocked(bool locked) {
-        if (!exclusive) { throw new InvalidOperationException("An exclusive file handle is required to write the signature."); }
+        if (!exclusive || !stream.CanWrite) { throw new InvalidOperationException("An exclusive write handle is required to write the signature."); }
         var expected = locked ? Masked : Normal;
         if (Read(0, 8).AsSpan().SequenceEqual(expected)) { return; }
         stream.Position = 0;
@@ -141,7 +156,7 @@ internal sealed class SignatureFile : IDisposable {
         file.SetLocked(false); // No password, sidecar, stale header or saved metadata is needed.
     }
 
-    private byte[] Read(long offset, int count) {
+    internal byte[] Read(long offset, int count) {
         if (offset < 0 || count < 0 || offset > Length - count) { throw new InvalidDataException("A VHDX structure extends beyond the file."); }
         var buffer = new byte[count];
         stream.Position = offset;
@@ -160,9 +175,8 @@ internal sealed class SignatureFile : IDisposable {
             }
         }
         if (current == null) { throw new InvalidDataException("Neither VHDX header has a valid checksum and version."); }
-        if (!allowPendingLog && new Guid(current.AsSpan(48, 16)) != Guid.Empty) {
-            throw new InvalidDataException("The VHDX has a pending log. VSUX does not replay pending logs; repair it as an ordinary VHDX first.");
-        }
+        NeedsLogReplay = new Guid(current.AsSpan(48, 16)) != Guid.Empty;
+        if (!allowPendingLog && NeedsLogReplay) { throw new PendingVhdxLogException(); }
         byte[]? regions = null;
         foreach (var offset in new[] { 192 * 1024, 256 * 1024 }) {
             var table = Read(offset, 64 * 1024);

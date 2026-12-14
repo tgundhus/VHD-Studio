@@ -224,26 +224,26 @@ namespace VhdAttachCommon {
 
         public static IList<Volume> GetVolumesOnCdDrive(int driveNumber) {
             var volumes = new List<Volume>();
-
-            for (char letter = 'A'; letter <= 'Z'; letter++) {
-                var dosDevice = letter + ":";
-                var sb = new StringBuilder(64);
-                if (NativeMethods.QueryDosDevice(dosDevice, sb, sb.Capacity) > 0) {
-                    var dosPath = sb.ToString();
-                    Debug.WriteLine(sb.ToString() + " is at " + dosDevice);
-                    if (dosPath.StartsWith(@"\Device\CdRom", StringComparison.OrdinalIgnoreCase)) {
-                        int cdromNumber = 0;
-                        if (int.TryParse(dosPath.Substring(13), NumberStyles.Integer, CultureInfo.InvariantCulture, out cdromNumber)) {
-                            if (cdromNumber == driveNumber) {
-                                volumes.Add(Volume.GetFromLetter(dosDevice));
-                            }
-                        }
+            // An ISO can have no drive letter. Resolve the volume GUID directly, then
+            // verified detach checks the live device number again on the lock handle.
+            var name = new StringBuilder(50);
+            using var search = NativeMethods.FindFirstVolume(name, name.Capacity);
+            if (!search.IsInvalid) {
+                var device = new StringBuilder(1024);
+                do {
+                    var path = name.ToString();
+                    if (IsOpticalVolume(path, driveNumber, alias =>
+                        NativeMethods.QueryDosDevice(alias, device, device.Capacity) > 0 ? device.ToString() : null)) {
+                        volumes.Add(new Volume(path));
                     }
-                }
+                } while (NativeMethods.FindNextVolume(search, name, name.Capacity));
             }
-
             return volumes.AsReadOnly();
         }
+
+        internal static bool IsOpticalVolume(string path, int number, Func<string, string> query) =>
+            path.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) && path.EndsWith(@"}\", StringComparison.Ordinal)
+            && string.Equals(query(path[4..^1]), @"\Device\CdRom" + number.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase);
 
 
         private static string ParseDriveLetter(string driveLetter) {

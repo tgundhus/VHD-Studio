@@ -104,6 +104,15 @@ Name: "{autoprograms}\{#AppName} Disk Manager";  Filename: "{app}\{#AppExe}";  P
 Root: HKLM;  Subkey: "Software\xGND Software\VHD Studio";                      ValueType: dword;   ValueName: "Installed";         ValueData: "1";              Flags: uninsdeletevalue;
 Root: HKLM;  Subkey: "Software\xGND Software";                                 ValueType: none;                                                                 Flags: uninsdeletekeyifempty;
 
+; Explorer can choose the application directly instead of a Windows.*File verb.
+; Keep the user's chosen application intact. Only this handler follows the configured action.
+Root: HKLM; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey;
+Root: HKLM; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".vhd"; ValueData: "";
+Root: HKLM; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".vhdx"; ValueData: "";
+Root: HKLM; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".iso"; ValueData: "";
+Root: HKLM; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".vsux"; ValueData: "";
+Root: HKLM; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" /explorer ""%1""";
+
 ; VSUX belongs to VHD Studio, not the Windows VHD handler. Do not replace another app's default.
 Root: HKCR; Subkey: ".vsux"; ValueType: string; ValueName: ""; ValueData: "VhdStudio.Vsux"; Flags: createvalueifdoesntexist uninsdeletekeyifempty;
 Root: HKCR; Subkey: ".vsux\OpenWithProgids"; ValueType: string; ValueName: "VhdStudio.Vsux"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty;
@@ -119,70 +128,70 @@ Root: HKCR; Subkey: "VhdStudio.Vsux\shell\attachreadonly\command"; ValueType: st
 Root: HKCR; Subkey: "VhdStudio.Vsux\shell\detach"; ValueType: string; ValueName: ""; ValueData: "Detach and lock...";
 Root: HKCR; Subkey: "VhdStudio.Vsux\shell\detach\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" /detach ""%1""";
 
-; Make the built-in Windows.VhdFile/Windows.IsoFile handlers own the extensions so the verbs below show up.
-Root: HKCR;  Subkey: ".vhd";                                                   ValueType: none;    ValueName: "";                  Flags: deletevalue;                                                     Tasks: context_vhd_open context_vhd_attach context_vhd_attachreadonly context_vhd_detach context_vhd_maintain;
-Root: HKCR;  Subkey: ".vhd\OpenWithProgids";                                   ValueType: string;  ValueName: "Windows.VhdFile";   ValueData: "";                                                          Tasks: context_vhd_open context_vhd_attach context_vhd_attachreadonly context_vhd_detach context_vhd_maintain;
-Root: HKCR;  Subkey: ".vhdx";                                                  ValueType: none;    ValueName: "";                  Flags: deletevalue;                                                     Tasks: context_vhd_open context_vhd_attach context_vhd_attachreadonly context_vhd_detach context_vhd_maintain;
-Root: HKCR;  Subkey: ".vhdx\OpenWithProgids";                                  ValueType: string;  ValueName: "Windows.VhdFile";   ValueData: "";                                                          Tasks: context_vhd_open context_vhd_attach context_vhd_attachreadonly context_vhd_detach context_vhd_maintain;
+; Offer Windows handlers without taking over another application's extension registration.
+; Only the obsolete VHD Attach ProgID needs migration before its class is removed.
+Root: HKLM; Subkey: "Software\Classes\.vhd"; ValueType: string; ValueName: ""; ValueData: "Windows.VhdFile"; Check: IsLegacyAssociation('.vhd');
+Root: HKLM; Subkey: "Software\Classes\.vhdx"; ValueType: string; ValueName: ""; ValueData: "Windows.VhdFile"; Check: IsLegacyAssociation('.vhdx');
+Root: HKLM; Subkey: "Software\Classes\.vhd\OpenWithProgids"; ValueType: string; ValueName: "Windows.VhdFile"; ValueData: ""; Flags: createvalueifdoesntexist; Tasks: context_vhd_open context_vhd_attach context_vhd_attachreadonly context_vhd_detach context_vhd_maintain;
+Root: HKLM; Subkey: "Software\Classes\.vhdx\OpenWithProgids"; ValueType: string; ValueName: "Windows.VhdFile"; ValueData: ""; Flags: createvalueifdoesntexist; Tasks: context_vhd_open context_vhd_attach context_vhd_attachreadonly context_vhd_detach context_vhd_maintain;
 
 ; Initial defaults and uninstall cleanup are independent; CurUninstallStepChanged removes only owned defaults.
-Root: HKCR;  Subkey: "Windows.VhdFile\shell";                                  ValueType: string;  ValueName: "";                  ValueData: "VhdAttach-Open";        Check: SetInitialExplorerDefault('context_vhd_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell"; ValueType: string; ValueName: ""; ValueData: "VhdAttach-Open"; Check: SetInitialExplorerDefault('Windows.VhdFile', 'context_vhd_open');
 
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Open";                   ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-Open');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Open";                   ValueType: string;  ValueName: "";                  ValueData: "Open in {#AppName}"; Flags: uninsdeletekey;                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Open";                   ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Open";                   ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Open\command";           ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" ""%1""";                                Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Open"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-Open');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Open"; ValueType: string;  ValueName: "";                  ValueData: "Open in {#AppName}"; Flags: uninsdeletekey;                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Open"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Open"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Open\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" ""%1""";                                Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Open', 'context_vhd_open');
 
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Attach";                 ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-Attach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Attach";                 ValueType: string;  ValueName: "";                  ValueData: "Attach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Attach";                 ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Attach";                 ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Attach\command";         ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /attach ""%1""";                        Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Attach"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-Attach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Attach"; ValueType: string;  ValueName: "";                  ValueData: "Attach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Attach"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Attach"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Attach\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /attach ""%1""";                        Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Attach', 'context_vhd_attach');
 
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-AttachReadOnly";         ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-AttachReadOnly');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-AttachReadOnly";         ValueType: string;  ValueName: "";                  ValueData: "Attach (read-only)"; Flags: uninsdeletekey;                                        Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-AttachReadOnly";         ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-AttachReadOnly";         ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-AttachReadOnly\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /readonly /attach ""%1""";              Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-AttachReadOnly"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-AttachReadOnly');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-AttachReadOnly"; ValueType: string;  ValueName: "";                  ValueData: "Attach (read-only)"; Flags: uninsdeletekey;                                        Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-AttachReadOnly"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-AttachReadOnly"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-AttachReadOnly\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /readonly /attach ""%1""";              Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-AttachReadOnly', 'context_vhd_attachreadonly');
 
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Detach";                 ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-Detach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Detach";                 ValueType: string;  ValueName: "";                  ValueData: "Detach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Detach";                 ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Detach";                 ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdAttach-Detach\command";         ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /detach ""%1""";                        Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Detach"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdAttach-Detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Detach"; ValueType: string;  ValueName: "";                  ValueData: "Detach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Detach"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Detach"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdAttach-Detach\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /detach ""%1""";                        Check: InstallExplorerVerb('Windows.VhdFile', 'VhdAttach-Detach', 'context_vhd_detach');
 
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdStudio-Maintain";               ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdStudio-Maintain');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdStudio-Maintain";               ValueType: string;  ValueName: "";                  ValueData: "Maintenance..."; Flags: uninsdeletekey;                                            Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdStudio-Maintain";               ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdStudio-Maintain";               ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Single";                                                    Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
-Root: HKCR;  Subkey: "Windows.VhdFile\shell\VhdStudio-Maintain\command";       ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /maintain ""%1""";                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdStudio-Maintain"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.VhdFile', 'VhdStudio-Maintain');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdStudio-Maintain"; ValueType: string;  ValueName: "";                  ValueData: "Maintenance..."; Flags: uninsdeletekey;                                            Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdStudio-Maintain"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdStudio-Maintain"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Single";                                                    Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
+Root: HKLM; Subkey: "Software\Classes\Windows.VhdFile\shell\VhdStudio-Maintain\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /maintain ""%1""";                      Check: InstallExplorerVerb('Windows.VhdFile', 'VhdStudio-Maintain', 'context_vhd_maintain');
 
 ; Leftovers of VHD Attach 1.x-3.x
-Root: HKCR;  Subkey: "VhdAttachFile";                                          ValueType: none;    Flags: deletekey;
-Root: HKCR;  Subkey: "Drive\shell\VhdAttach-DetachDrive";                      ValueType: none;    Flags: deletekey uninsdeletekey;
+Root: HKLM; Subkey: "Software\Classes\VhdAttachFile"; ValueType: none; Flags: deletekey;
+Root: HKLM; Subkey: "Software\Classes\Drive\shell\VhdAttach-DetachDrive"; ValueType: none; Flags: deletekey uninsdeletekey;
 
-Root: HKCR;  Subkey: ".iso";                                                   ValueType: none;    ValueName: "";                  Flags: deletevalue;                                                     Tasks: context_iso_open context_iso_attachreadonly context_iso_detach;
-Root: HKCR;  Subkey: ".iso\OpenWithProgids";                                   ValueType: string;  ValueName: "Windows.IsoFile";   ValueData: "";                                                          Tasks: context_iso_open context_iso_attachreadonly context_iso_detach;
-Root: HKCR;  Subkey: "Windows.IsoFile\shell";                                  ValueType: string;  ValueName: "";                  ValueData: "VhdAttach-Open";        Check: SetInitialExplorerDefault('context_iso_open');
+Root: HKLM; Subkey: "Software\Classes\.iso\OpenWithProgids"; ValueType: string; ValueName: "Windows.IsoFile"; ValueData: ""; Flags: createvalueifdoesntexist; Tasks: context_iso_open context_iso_attachreadonly context_iso_detach;
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell"; ValueType: string; ValueName: ""; ValueData: "VhdAttach-Open"; Check: SetInitialExplorerDefault('Windows.IsoFile', 'context_iso_open');
 
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Open";                   ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.IsoFile', 'VhdAttach-Open');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Open";                   ValueType: string;  ValueName: "";                  ValueData: "Open in {#AppName}"; Flags: uninsdeletekey;                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Open";                   ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Open";                   ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Open\command";           ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" ""%1""";                                Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Open"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.IsoFile', 'VhdAttach-Open');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Open"; ValueType: string;  ValueName: "";                  ValueData: "Open in {#AppName}"; Flags: uninsdeletekey;                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Open"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Open"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Open\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" ""%1""";                                Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Open', 'context_iso_open');
 
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-AttachReadOnly";         ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.IsoFile', 'VhdAttach-AttachReadOnly');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-AttachReadOnly";         ValueType: string;  ValueName: "";                  ValueData: "Attach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-AttachReadOnly";         ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-AttachReadOnly";         ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-AttachReadOnly\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /readonly /attach ""%1""";              Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-AttachReadOnly"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.IsoFile', 'VhdAttach-AttachReadOnly');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-AttachReadOnly"; ValueType: string;  ValueName: "";                  ValueData: "Attach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-AttachReadOnly"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-AttachReadOnly"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-AttachReadOnly\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /readonly /attach ""%1""";              Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-AttachReadOnly', 'context_iso_attachreadonly');
 
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Detach";                 ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.IsoFile', 'VhdAttach-Detach');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Detach";                 ValueType: string;  ValueName: "";                  ValueData: "Detach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Detach";                 ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Detach";                 ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
-Root: HKCR;  Subkey: "Windows.IsoFile\shell\VhdAttach-Detach\command";         ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /detach ""%1""";                        Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Detach"; ValueType: none;    Flags: deletekey uninsdeletekey; Check: not IsExplorerDefault('Windows.IsoFile', 'VhdAttach-Detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Detach"; ValueType: string;  ValueName: "";                  ValueData: "Detach"; Flags: uninsdeletekey;                                                    Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Detach"; ValueType: string;  ValueName: "Icon";              ValueData: """{app}\{#AppExe}""";                                      Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Detach"; ValueType: string;  ValueName: "MultiSelectModel";  ValueData: "Document";                                                  Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
+Root: HKLM; Subkey: "Software\Classes\Windows.IsoFile\shell\VhdAttach-Detach\command"; ValueType: string;  ValueName: "";                  ValueData: """{app}\{#AppExe}"" /detach ""%1""";                        Check: InstallExplorerVerb('Windows.IsoFile', 'VhdAttach-Detach', 'context_iso_detach');
 
 
 [Run]
@@ -250,21 +259,37 @@ const
   ProductUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\VhdStudio_is1';
   DesktopRuntimeKey  = 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App';
   RuntimeDownloadUrl = 'https://dotnet.microsoft.com/download/dotnet/10.0';
+  ClassesKey = 'Software\Classes\';
 
 var
   PreserveExplorerDefaults: Boolean;
   PreviousServicePath: String;
+  SavedVhdVerb, SavedIsoVerb: String;
 
-function SetInitialExplorerDefault(const TaskName: String): Boolean;
+function IsLegacyAssociation(const Extension: String): Boolean;
+var
+  Handler: String;
 begin
-  Result := (not PreserveExplorerDefaults) and WizardIsTaskSelected(TaskName);
+  Result := RegQueryStringValue(HKLM64, ClassesKey + Extension, '', Handler) and
+    (CompareText(Handler, 'VhdAttachFile') = 0);
+end;
+
+function SetInitialExplorerDefault(const ClassName, TaskName: String): Boolean;
+var
+  Key, Verb: String;
+begin
+  Result := False;
+  if PreserveExplorerDefaults or not WizardIsTaskSelected(TaskName) then Exit;
+  Key := ClassesKey + ClassName + '\shell';
+  Result := not RegValueExists(HKLM64, Key, '') or
+    (RegQueryStringValue(HKLM64, Key, '', Verb) and ((Verb = '') or (CompareText(Verb, 'mount') = 0)));
 end;
 
 function IsExplorerDefault(const ClassName, VerbName: String): Boolean;
 var
   DefaultVerb: String;
 begin
-  Result := RegQueryStringValue(HKCR, ClassName + '\shell', '', DefaultVerb) and
+  Result := RegQueryStringValue(HKLM64, ClassesKey + ClassName + '\shell', '', DefaultVerb) and
     (CompareText(DefaultVerb, VerbName) = 0);
 end;
 
@@ -274,14 +299,32 @@ begin
   Result := WizardIsTaskSelected(TaskName) or IsExplorerDefault(ClassName, VerbName);
 end;
 
-procedure RemoveOwnedExplorerDefault(const ClassName: String);
+procedure RemoveOwnedExplorerDefault(const ClassName: String; var SavedVerb: String);
+var
+  Key: String;
 begin
+  Key := ClassesKey + ClassName + '\shell';
+  SavedVerb := '';
   if IsExplorerDefault(ClassName, 'VhdAttach-Open') or
      IsExplorerDefault(ClassName, 'VhdAttach-Attach') or
      IsExplorerDefault(ClassName, 'VhdAttach-AttachReadOnly') or
      IsExplorerDefault(ClassName, 'VhdAttach-Detach') or
      IsExplorerDefault(ClassName, 'VhdStudio-Maintain') then
-    RegDeleteValue(HKCR, ClassName + '\shell', '');
+    RegDeleteValue(HKLM64, Key, '')
+  else
+    RegQueryStringValue(HKLM64, Key, '', SavedVerb);
+end;
+
+procedure RestoreMissingDefault(const Key, SavedValue: String);
+var
+  Current: String;
+begin
+  { An earlier uninstall log may have cleared a default even after its owner changed. }
+  if SavedValue = '' then Exit;
+  if RegValueExists(HKLM64, Key, '') then
+    if not RegQueryStringValue(HKLM64, Key, '', Current) or (Current <> '') then Exit;
+  if not RegWriteStringValue(HKLM64, Key, '', SavedValue) then
+    Log('Could not restore the previous association for ' + Key);
 end;
 
 function IsInstalledServicePath(const ImagePath: String): Boolean;
@@ -578,10 +621,14 @@ begin
       SuppressibleMsgBox(Error, mbError, MB_OK, IDOK);
       Abort; { stop before removing files if the service is still using them }
     end;
-    RemoveOwnedExplorerDefault('Windows.VhdFile');
-    RemoveOwnedExplorerDefault('Windows.IsoFile');
+    RemoveOwnedExplorerDefault('Windows.VhdFile', SavedVhdVerb);
+    RemoveOwnedExplorerDefault('Windows.IsoFile', SavedIsoVerb);
     if RegQueryStringValue(HKCR, '.vsux', '', Handler) and (Handler = 'VhdStudio.Vsux') then
       RegDeleteValue(HKCR, '.vsux', '');
+  end else if CurUninstallStep = usPostUninstall then begin
+    { Same-directory upgrades append to old logs that unconditionally removed both defaults. }
+    RestoreMissingDefault(ClassesKey + 'Windows.VhdFile\shell', SavedVhdVerb);
+    RestoreMissingDefault(ClassesKey + 'Windows.IsoFile\shell', SavedIsoVerb);
   end;
 end;
 
@@ -590,6 +637,7 @@ var
   ResultCode: Integer;
   Uninstaller: String;
   AutoAttach: String;
+  PreviousVhdHandler: String;
 begin
   { Do not execute the previous service binary: its runtime may be missing or its helper hung. }
   Result := StopServiceProcess(False);
@@ -603,7 +651,11 @@ begin
 
   { Remove VHD Attach 4.x (same features, older identity). }
   if RegQueryStringValue(HKLM32, LegacyUninstallKey, 'UninstallString', Uninstaller) or RegQueryStringValue(HKLM64, LegacyUninstallKey, 'UninstallString', Uninstaller) then begin
+    { Legacy logs can include an older uninsclearvalue entry for .vhd. }
+    RegQueryStringValue(HKLM64, ClassesKey + '.vhd', '', PreviousVhdHandler);
     Exec(RemoveQuotes(Uninstaller), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if CompareText(PreviousVhdHandler, 'VhdAttachFile') <> 0 then
+      RestoreMissingDefault(ClassesKey + '.vhd', PreviousVhdHandler);
   end;
   Result := '';
 end;

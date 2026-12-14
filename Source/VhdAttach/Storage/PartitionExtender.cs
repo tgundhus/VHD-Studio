@@ -15,24 +15,52 @@ namespace VhdAttach.Storage {
 
         private const long MinimumGain = 1024 * 1024; //ignore rounding leftovers
 
+        internal sealed class DetachFailureException(Exception error) : IOException(
+            "The virtual disk was resized, but VHD Studio could not confirm safe detachment after the partition extension attempt. "
+            + "Keep the drive connected. Check the disk and use Detach if it is still attached. " + error.Message, error) { }
+
         /// <summary>
         /// Attaches the (detached) disk without a drive letter, extends the last NTFS/ReFS partition to the maximum,
         /// flushes and detaches again. Returns a sentence describing what happened; never throws for "nothing to do".
         /// </summary>
         public static string ExtendLastPartition(string fileName) {
+            fileName = Path.GetFullPath(fileName);
             if (VirtualDiskImage.IsAttached(fileName)) { throw new InvalidOperationException("Detach the virtual disk first."); }
-
-            using (var disk = new Medo.IO.VirtualDisk(fileName)) {
-                disk.Open(Medo.IO.VirtualDiskAccessMask.All);
-                disk.Attach(Medo.IO.VirtualDiskAttachOptions.PermanentLifetime | Medo.IO.VirtualDiskAttachOptions.NoDriveLetter);
-                try {
+            using var disk = new Medo.IO.VirtualDisk(fileName);
+            return WithTemporaryAttachment(fileName, ImageSession.ForImage(fileName),
+                attach: () => {
+                    disk.Open(Medo.IO.VirtualDiskAccessMask.All);
+                    disk.Attach(Medo.IO.VirtualDiskAttachOptions.PermanentLifetime | Medo.IO.VirtualDiskAttachOptions.NoDriveLetter);
+                },
+                extend: () => {
                     var storageDisk = WaitForDisk(disk.GetAttachedPath(), fileName);
                     if (storageDisk.IsOffline) { StorageManager.SetDiskOnline(storageDisk, true); storageDisk = StorageManager.Revalidate(storageDisk); }
                     WaitForPartitions(storageDisk.Number);
                     return ExtendOnline(storageDisk);
-                } finally {
-                    DetachSafely(disk, fileName);
+                },
+                detach: () => VolumeLock.DetachVerified(disk));
+        }
+
+        internal static string WithTemporaryAttachment(string fileName, ImageSession session, Action attach, Func<string> extend, Action detach) {
+            if (VirtualDiskImage.IsVhdx(fileName)) {
+                var header = VhdxHeader.Read(fileName, denyWriters: true)
+                    ?? throw new IOException("A valid VHDX header could not be confirmed. Check the image before extending its partition.");
+                if (header.HasPendingLog) {
+                    throw new IOException("The disk has a pending log. Use Repair → Replay log before extending its partition.");
                 }
+            }
+            // Even a short, letterless mount must leave a record if the drive is unplugged.
+            var active = session?.Begin(fileName, readOnly: false);
+            attach();
+            try {
+                return extend();
+            } finally {
+                try {
+                    detach();
+                } catch (Exception error) when (error is not OutOfMemoryException) {
+                    throw new DetachFailureException(error);
+                }
+                active?.Complete(fileName);
             }
         }
 
@@ -86,17 +114,6 @@ namespace VhdAttach.Storage {
                 Thread.Sleep(250);
             }
             return StorageManager.GetPartitions(diskNumber);
-        }
-
-        private static void DetachSafely(Medo.IO.VirtualDisk disk, string fileName) {
-            string physicalPath = null;
-            try { physicalPath = disk.GetAttachedPath(); } catch (IOException) { } catch (System.ComponentModel.Win32Exception) { }
-            VolumeLock locks = null;
-            if (physicalPath != null) {
-                var volumes = Volume.GetVolumesOnPhysicalDrive(physicalPath);
-                locks = VolumeLock.Acquire(volumes.Select(v => v.VolumeName).ToList(), volumes.Select(v => v.DriveLetter2 ?? v.VolumeName).ToList(), force: false);
-            }
-            using (locks) { disk.Detach(); } //flushed and locked first, like every detach in VHD Studio
         }
 
     }

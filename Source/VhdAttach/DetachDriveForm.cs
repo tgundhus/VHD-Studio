@@ -8,13 +8,14 @@ using System.Windows.Forms;
 namespace VhdAttach {
     internal partial class DetachDriveForm : Form {
 
-        private IList<FileInfo> _files;
-        private List<Exception> _exceptions;
+        private readonly IList<FileInfo> _files;
+        private readonly DetachBatch Batch = new();
 
 
         public DetachDriveForm(IList<FileInfo> file) {
             InitializeComponent();
             this.Font = SystemFonts.MessageBoxFont;
+            this.ControlBox = false; // Wait for the detach result before allowing the command to exit.
 
             this._files = file;
         }
@@ -33,7 +34,6 @@ namespace VhdAttach {
 
 
         private void bw_DoWork(object sender, DoWorkEventArgs e) {
-            this._exceptions = new List<Exception>();
             FileSystemInfo iDirectory = null;
             try {
                 for (var i = 0; i < this._files.Count; ++i) {
@@ -42,47 +42,21 @@ namespace VhdAttach {
 
                     var container = VsuxDriveRouting.FindContainer(iDirectory.FullName);
                     if (container != null) {
-                        var result = (DialogResult)this.Invoke((Func<DialogResult>)(() => VsuxForm.RunOperation(this, "Lock", container)));
-                        if (result != DialogResult.OK) {
-                            Environment.ExitCode = result == DialogResult.Cancel ? 2 : 1;
-                            e.Cancel = true;
-                            return;
-                        }
+                        var result = this.Invoke(() => VsuxForm.RunOperation(this, "Lock", container));
+                        this.Batch.RecordLock(container, result);
+                        if (result != DialogResult.OK) { break; }
                         continue;
                     }
 
                     Utility.FixServiceErrorsIfNeeded();
-                    var res = PipeClient.DetachDrive(iDirectory.FullName, false);
-                    while (res.IsInUse) { //files are open: never cut them off without asking
-                        var name = iDirectory.Name;
-                        var message = res.Message;
-                        var choice = (InUseChoice)this.Invoke((Func<InUseChoice>)(() => InUsePrompt.Ask(this, name, message)));
-                        if (choice == InUseChoice.Cancel) { break; }
-                        res = PipeClient.DetachDrive(iDirectory.FullName, choice == InUseChoice.Force);
-                    }
-                    if (res.IsInUse) { continue; } //user cancelled; disk stays attached
-                    if (res.IsError) {
-                        this._exceptions.Add(new InvalidOperationException(iDirectory.Name, new Exception(res.Message)));
-                    }
+                    this.Batch.Detach(iDirectory.FullName, force => PipeClient.DetachDrive(iDirectory.FullName, force),
+                        message => this.Invoke(() => InUsePrompt.Ask(this, iDirectory.Name, message)));
                 }
             } catch (TimeoutException) {
-                this._exceptions.Add(new InvalidOperationException(iDirectory.Name, new Exception(Messages.ServiceIOException)));
+                this.Batch.Fail(iDirectory.FullName, Messages.ServiceIOException);
             } catch (Exception ex) {
-                this._exceptions.Add(new InvalidOperationException(iDirectory.Name, ex));
+                this.Batch.Fail(iDirectory.FullName, ex.Message);
             }
-            if (this._exceptions.Count > 0) { throw new InvalidOperationException(); }
-        }
-
-        private static int IndexOfAny(string text, int startingIndex, params string[] fragment) {
-            if ((fragment == null) || (fragment.Length == 0)) { return -1; }
-            int minValue = text.IndexOf(fragment[0], startingIndex, StringComparison.InvariantCultureIgnoreCase);
-            for (int i = 1; i < fragment.Length; ++i) {
-                int iCurrMinValue = text.IndexOf(fragment[i], startingIndex);
-                if ((iCurrMinValue >= 0) && (iCurrMinValue < minValue)) {
-                    minValue = iCurrMinValue;
-                }
-            }
-            return minValue;
         }
 
         private void bw_ProgressChanged(object sender, ProgressChangedEventArgs e) {
@@ -93,20 +67,7 @@ namespace VhdAttach {
 
         private void bw_RunWorkerCompleted(object sender, RunWorkerCompletedEventArgs e) {
             if (this.IsDisposed) { return; }
-            if (e.Cancelled) { this.Close(); return; }
-
-            this.progress.Value = 100;
-            Medo.Windows.Forms.TaskbarProgress.SetPercentage(100);
-            if (e.Error == null) {
-                Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.Normal);
-            } else {
-                Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.Error);
-                System.Environment.ExitCode = 1;
-                foreach (var iException in this._exceptions) {
-                    Medo.MessageBox.ShowError(this, string.Format("Drive \"{0}\" cannot be detached.\n\n{1}", iException.Message, iException.InnerException.Message));
-                }
-            }
-            this.Close();
+            this.Batch.Complete(this, e.Error);
         }
 
     }

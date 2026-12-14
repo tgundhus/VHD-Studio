@@ -64,17 +64,20 @@ namespace VhdAttach {
         private ToolStripMenuItem mnuVsuxConvert;
         private ToolStripMenuItem mnuVsuxPortable;
         private ToolStripMenuItem mnuVsuxBackup;
+        private ToolStripMenuItem mnuVsuxRepair;
+        private ToolStripMenuItem mnuVsuxRecover;
         private readonly List<ToolStripItem> StandardMaintenanceItems = new List<ToolStripItem>();
         private bool VsuxMenuMode;
+        private bool PendingVhdxLog;
         private string LastVsuxDisplayState;
 
         private void AddStudioMenu() {
             var size = mnu.ImageScalingSize.Width;
             this.mnuMaintenance = new ToolStripSplitButton("Maintenance", Ui.GetGlyph(Ui.Glyph.Wrench, size, Ui.AccentDark)) { Enabled = false, ToolTipText = "Compact, resize, convert, merge and repair (Alt+T)" };
-            this.mnuMaintenance.ButtonClick += (s, e) => { if (VsuxOperations.IsVsuxPath(this.VhdFileName)) { this.OpenVsuxTools(); } else { this.OpenMaintenance("Compact"); } };
+            this.mnuMaintenance.ButtonClick += (s, e) => { if (VsuxOperations.IsVsuxPath(this.VhdFileName)) { this.OpenVsuxTools(); } else { this.OpenMaintenance(this.PendingVhdxLog ? "Repair" : "Compact"); } };
             foreach (var task in MaintenanceForm.TaskNames) {
                 var taskName = task;
-                this.mnuMaintenance.DropDownItems.Add(task == "Differencing" ? "Create differencing disk…" : (task == "Merge" ? "Merge into parent…" : task + "…"), null, (s, e) => this.OpenMaintenance(taskName));
+                this.mnuMaintenance.DropDownItems.Add(task == "Differencing" ? "Create differencing disk…" : (task == "Merge" ? "Merge into parent…" : task + "…"), null, (s, e) => this.OpenMaintenance(taskName)).Tag = task;
             }
             this.mnuMaintenance.DropDownItems.Add(new ToolStripSeparator());
             this.mnuProtectVsux = new ToolStripMenuItem("Protect as VSUX…", null, (s, e) => this.ProtectVsux()) { Enabled = false };
@@ -83,21 +86,30 @@ namespace VhdAttach {
             this.mnuVsuxConvert = new ToolStripMenuItem("Convert back to VHDX…", null, (s, e) => this.OpenVsuxTools("Convert")) { Available = false };
             this.mnuVsuxPortable = new ToolStripMenuItem("Make self-contained…", null, (s, e) => this.OpenVsuxTools("Portable")) { Available = false };
             this.mnuVsuxBackup = new ToolStripMenuItem("Export recovery file…", null, (s, e) => this.OpenVsuxTools("Backup")) { Available = false };
-            this.mnuMaintenance.DropDownItems.AddRange(new ToolStripItem[] { this.mnuVsuxConvert, this.mnuVsuxPortable, this.mnuVsuxBackup });
+            this.mnuVsuxRepair = new ToolStripMenuItem("Repair original with metadata backup…", null, (s, e) => this.OpenVsuxTools("ReplayLog")) { Available = false };
+            this.mnuVsuxRecover = new ToolStripMenuItem("Recover a VHDX copy…", null, (s, e) => this.OpenVsuxTools("Recover")) { Available = false };
+            this.mnuMaintenance.DropDownItems.AddRange(new ToolStripItem[] { this.mnuVsuxConvert, this.mnuVsuxPortable, this.mnuVsuxBackup, this.mnuVsuxRepair, this.mnuVsuxRecover });
             this.mnuDiskManager = new ToolStripButton("Disk Manager", Ui.GetGlyph(Ui.Glyph.Disk, size, Ui.AccentDark), (s, e) => this.OpenDiskManager()) { ToolTipText = "DiskPart-style partition tools (Ctrl+D)" };
             var index = mnu.Items.IndexOf(mnuDrive) + 1;
             mnu.Items.Insert(index, new ToolStripSeparator());
             mnu.Items.Insert(index + 1, this.mnuMaintenance);
             mnu.Items.Insert(index + 2, this.mnuDiskManager);
+            mnu.Items.Insert(index + 3, this.CreateSafetyMenu(size));
         }
 
-        private void SetStudioMode(bool vsux) {
-            if (this.VsuxMenuMode == vsux) { return; }
+        private void SetStudioMode(bool vsux, bool pendingLog = false) {
+            this.mnuVsuxRepair.Available = vsux && pendingLog && !StrictSafety.Enabled;
+            this.mnuVsuxRecover.Available = vsux && pendingLog;
+            if (this.VsuxMenuMode == vsux && this.PendingVhdxLog == pendingLog) { return; }
             this.VsuxMenuMode = vsux;
-            foreach (var item in this.StandardMaintenanceItems) { item.Available = !vsux; }
-            this.mnuVsuxConvert.Available = this.mnuVsuxPortable.Available = this.mnuVsuxBackup.Available = vsux;
+            this.PendingVhdxLog = pendingLog;
+            foreach (var item in this.StandardMaintenanceItems) { item.Available = !vsux && (!pendingLog || item.Tag is "Repair"); }
+            this.mnuVsuxConvert.Available = this.mnuVsuxPortable.Available = this.mnuVsuxBackup.Available = vsux && !pendingLog;
             this.mnuMaintenance.Text = vsux ? "Soft protection" : "Maintenance";
-            this.mnuMaintenance.ToolTipText = vsux ? "Convert back to VHDX, make self-contained or export a recovery file" : "Compact, resize, convert, merge and repair (Alt+T)";
+            this.mnuMaintenance.ToolTipText = vsux && pendingLog ? "Review repair or recover a VHDX copy (Alt+T)"
+                : vsux ? "Convert back to VHDX, make self-contained or export a recovery file"
+                : pendingLog ? "Repair the pending VHDX log (Alt+T)" : "Compact, resize, convert, merge and repair (Alt+T)";
+            this.mnuAttach.ToolTipText = pendingLog ? "Review recovery options before attaching read-only (F6)" : "Attach virtual disk (F6)";
         }
 
         private void OpenVsuxTools(string initialAction = null) {
@@ -133,7 +145,7 @@ namespace VhdAttach {
         /// Offers to fix the file in place; the content does not change. Returns true if the file was fixed.
         /// </summary>
         private bool OfferMakePlain(FileInfo file) {
-            if (VsuxOperations.IsVsuxPath(file.FullName)) { return false; }
+            if (VsuxOperations.IsVsuxPath(file.FullName) || StrictSafety.Enabled) { return false; }
             string problem;
             try { problem = file.Exists ? PlainFile.GetProblem(file.FullName) : null; } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }
             if (problem == null) { return false; }
@@ -165,7 +177,7 @@ namespace VhdAttach {
         }
 
         private string GetSelectedAttachedPath() {
-            if (this.VhdFileName == null) { return null; }
+            if (this.VhdFileName == null || this.PendingVhdxLog) { return null; }
             if (VsuxOperations.IsVsuxPath(this.VhdFileName)) {
                 return VsuxOperations.GetInfo(this.VhdFileName).AttachedPath;
             }
@@ -319,13 +331,19 @@ namespace VhdAttach {
         }
 
         private void Form_Shown(object sender, EventArgs e) {
+            this.QueueSessionCheck();
             var version = Assembly.GetExecutingAssembly().GetName().Version; //don't auto-check for development builds
             if ((version.Major != 0) || (version.Minor != 0)) { bwCheckForUpgrade.RunWorkerAsync(); }
         }
 
 
         private void UpdateData(string vhdFileName) {
-            this.SetStudioMode(VsuxOperations.IsVsuxPath(vhdFileName));
+            if (VsuxOperations.IsVsuxPath(vhdFileName)) {
+                this.UpdateVsuxData(vhdFileName);
+                return;
+            }
+            // Windows may reject even a GetInfo open until the journal is replayed.
+            this.SetStudioMode(false, vhdFileName != null && VhdxHeader.NeedsLogReplay(vhdFileName));
             if (vhdFileName == null) {
                 list.Items.Clear();
                 list.Groups.Clear();
@@ -338,11 +356,6 @@ namespace VhdAttach {
                 this.mnuProtectVsux.Enabled = false;
                 mnuAutomount_DropDownOpening(null, null);
                 mnuDrive_DropDownOpening(null, null);
-                return;
-            }
-
-            if (VsuxOperations.IsVsuxPath(vhdFileName)) {
-                this.UpdateVsuxData(vhdFileName);
                 return;
             }
 
@@ -376,6 +389,25 @@ namespace VhdAttach {
                     mnuDetach.Enabled = false;
                     mnuAutomount.Enabled = false;
                     mnuDrive.Enabled = false;
+                    this.mnuMaintenance.Enabled = false;
+
+                    if (this.PendingVhdxLog) {
+                        // Snapshot repair is limited to ordinary .vhdx files. AVHDX uses Maintenance.
+                        mnuAttach.Enabled = fileInfo.Extension.Equals(".vhdx", StringComparison.OrdinalIgnoreCase);
+                        this.mnuMaintenance.Enabled = true;
+                        mnuAutomount_DropDownOpening(null, null);
+                        this.UpdateDriveMenu(null, Array.Empty<Volume>());
+                        items.Insert(0, new ListViewItem(new[] { "Warning", "Pending VHDX log. The disk was not opened." }) { Group = GroupFileSystem, ForeColor = Ui.Danger });
+                        if (mnuAttach.Enabled) {
+                            items.Add(new ListViewItem(new[] { "Attach", StrictSafety.Enabled
+                                ? "Strict data safety requires Replay log in Maintenance with a verified full backup."
+                                : "Review repair with a verified metadata backup, then attach read-only." }) { Group = GroupDetails });
+                        }
+                        items.Add(new ListViewItem(new[] { "Maintenance", "Choose Repair → Replay log for the full backup option." }) { Group = GroupDetails });
+                        items.Add(new ListViewItem(new[] { "Auto-mount", "Startup skips this image while its log is pending." }) { Group = GroupDetails });
+                        this.ShowImageDetails(vhdFileName, items);
+                        return;
+                    }
 
                     try {
                         document.Open(Medo.IO.VirtualDiskAccessMask.GetInfo | Medo.IO.VirtualDiskAccessMask.Detach); //Workaround: The VirtualDiskAccessMask parameter must include the VIRTUAL_DISK_ACCESS_DETACH (0x00040000) flag.
@@ -450,9 +482,6 @@ namespace VhdAttach {
                             }
                             if (details.ParentResolved == false) {
                                 items.Add(new ListViewItem(new string[] { "", "Parent not found - use Maintenance → Repair → Fix parent path" }) { Group = GroupDetails, ForeColor = Ui.Danger });
-                            }
-                            if (details.NeedsLogReplay) {
-                                items.Insert(0, new ListViewItem(new string[] { "Warning", "Pending VHDX log (unclean shutdown). Attach replays it automatically, or use Maintenance → Repair." }) { Group = GroupFileSystem, ForeColor = Ui.Danger });
                             }
                         } catch { }
 
@@ -540,7 +569,7 @@ namespace VhdAttach {
                         mnuDrive.Enabled = true;
                         this.mnuMaintenance.Enabled = (document.DiskType != Medo.IO.VirtualDiskType.Iso);
                         this.mnuProtectVsux.Enabled = mnuAttach.Enabled && string.Equals(fileInfo.Extension, ".vhdx", StringComparison.OrdinalIgnoreCase);
-                        mnuAutomount_DropDownOpening(null, null);
+                        RefreshAutoMountMenu(ServiceSettings.AutoAttachVhdList, document);
                         mnuDrive_DropDownOpening(null, null);
 
                     } catch (InvalidDataException ex) {
@@ -548,28 +577,27 @@ namespace VhdAttach {
                     }
 
 
-                    list.BeginUpdate();
-                    list.Items.Clear();
-                    list.Groups.Clear();
-                    list.Groups.Add(GroupFileSystem);
-                    list.Groups.Add(GroupDetails);
-                    list.Groups.Add(GroupInternals);
-                    list.Groups.Add(GroupInternalsDynamic);
-                    foreach (var iItem in items) {
-                        list.Items.Add(iItem);
-                    }
-                    list.EndUpdate();
+                    this.ShowImageDetails(vhdFileName, items);
                 }
             } finally {
                 this.Cursor = Cursors.Default;
             }
+        }
 
-
+        private void ShowImageDetails(string vhdFileName, List<ListViewItem> items) {
+            list.BeginUpdate();
+            list.Items.Clear();
+            list.Groups.Clear();
+            list.Groups.Add(GroupFileSystem);
+            list.Groups.Add(GroupDetails);
+            list.Groups.Add(GroupInternals);
+            list.Groups.Add(GroupInternalsDynamic);
+            list.Items.AddRange(items.ToArray());
+            list.EndUpdate();
             this.Text = GetFileTitle(vhdFileName) + " - " + Medo.Reflection.EntryAssembly.Title;
         }
 
         private void UpdateVsuxData(string path, bool forceRefresh = true) {
-            this.SetStudioMode(true);
             mnuRefresh.Enabled = true;
             mnuAttach.Enabled = false;
             mnuDetach.Enabled = false;
@@ -589,9 +617,10 @@ namespace VhdAttach {
                 new ListViewItem(new[] { "Data encryption", "None — disk data is unencrypted" }) { Group = GroupDetails },
             };
             var companionPresent = File.Exists(path + ".json");
+            bool pendingLog = false;
             string state;
             try {
-                var info = VsuxOperations.GetInfo(path);
+                var info = LogRecoveryPrompt.InspectVsux(path);
                 state = info.IsLocked ? "Locked" : info.IsAttached ? "Attached (unlocked)" : "Unlocked and detached";
                 items.Add(new ListViewItem(new[] { "Status", state }) { Group = GroupDetails });
                 items.Add(new ListViewItem(new[] { "File size", Ui.FormatSize(info.Length) }) { Group = GroupFileSystem });
@@ -622,12 +651,26 @@ namespace VhdAttach {
                 items.Add(new ListViewItem(new[] { "Password information", info.HasEmbeddedPassword ? "Stored inside this file" : companionPresent ? "Earlier format — use Soft protection → Make self-contained" : "Original recovery file missing — use standalone recovery" }) { Group = GroupDetails });
                 if (!info.IsLocked) { items.Add(new ListViewItem(new[] { "Lock", "Use Detach & lock to restore the mount lock" }) { Group = GroupDetails }); }
                 state += "|" + info.AttachedPath + "|" + info.HasEmbeddedPassword;
+            } catch (PendingVhdxLogException) {
+                this.UpdateDriveMenu(null, Array.Empty<Volume>());
+                pendingLog = true;
+                state = "Pending VHDX log";
+                mnuAttach.Enabled = true; // Full-copy recovery also works without a password record.
+                items.Add(new ListViewItem(new[] { "Status", state }) { Group = GroupDetails, ForeColor = Ui.Danger });
+                items.Add(new ListViewItem(new[] { "Recovery", StrictSafety.Enabled
+                    ? "Click Attach to recover a separate, verified VHDX copy."
+                    : "Click Attach for repair with a metadata backup or recovery to a verified full copy." }) { Group = GroupDetails });
+            } catch (VsuxImageInUseException busy) {
+                this.UpdateDriveMenu(null, Array.Empty<Volume>());
+                state = busy.Message;
+                items.Add(new ListViewItem(new[] { "Status", state }) { Group = GroupDetails, ForeColor = Ui.Danger });
             } catch (Exception ex) {
                 this.UpdateDriveMenu(null, Array.Empty<Volume>());
                 state = ex.Message;
                 items.Add(new ListViewItem(new[] { "Status", "Unknown — " + ex.Message }) { Group = GroupDetails });
                 items.Add(new ListViewItem(new[] { "Recovery", "Use VsuRecover.exe for a damaged signature or missing password metadata" }) { Group = GroupDetails });
             }
+            this.SetStudioMode(true, pendingLog);
             var displayState = path + "|" + state + "|" + companionPresent;
             if (forceRefresh || this.LastVsuxDisplayState != displayState) {
                 list.BeginUpdate();
@@ -729,15 +772,7 @@ namespace VhdAttach {
             var file = new FileInfo(fileName);
             try {
                 if (!file.Exists) { throw new IOException("File not found."); }
-                if (VsuxOperations.IsVsuxPath(file.FullName)) {
-                    this.VhdFileName = file.FullName;
-                    Recent.Push(file.FullName);
-                    UpdateRecent();
-                    UpdateData(file.FullName);
-                    return;
-                }
-
-                var isIntegrityStream = ReFS.HasIntegrityStream(file);
+                var isIntegrityStream = !StrictSafety.Enabled && !VsuxOperations.IsVsuxPath(file.FullName) && ReFS.HasIntegrityStream(file) && !VhdxHeader.NeedsLogReplay(file.FullName);
                 if (isIntegrityStream && Medo.MessageBox.ShowWarning(this, string.Format("Integrity stream is enabled for \"{0}\".\n\nVirtual disk does not support ReFS integrity streams.\n\nDo you wish to remove integrity stream?", file.Name), MessageBoxButtons.YesNo) == DialogResult.Yes) {
                     using (var frm = new RemoveIntegrityStreamForm(file)) {
                         frm.ShowDialog(this);
@@ -745,12 +780,8 @@ namespace VhdAttach {
                 }
 
 
-                var newDocument = new Medo.IO.VirtualDisk(fileName);
-                this.VhdFileName = newDocument.FileName;
-                Recent.Push(fileName);
+                this.SelectImage(file);
                 UpdateRecent();
-                UpdateData(newDocument.FileName);
-                this.VhdFileName = newDocument.FileName;
             } catch (Exception ex) {
                 if (this.OfferMakePlain(file)) { this.OpenFile(fileName, removeRecent); return; }
                 if (removeRecent) {
@@ -764,6 +795,12 @@ namespace VhdAttach {
             }
         }
 
+        private void SelectImage(FileInfo file) {
+            this.VhdFileName = file.FullName;
+            UpdateData(this.VhdFileName);
+            Recent.Push(this.VhdFileName);
+        }
+
 
         private void mnuRefresh_Click(object sender, EventArgs e) {
             UpdateData(this.VhdFileName);
@@ -771,22 +808,24 @@ namespace VhdAttach {
         }
 
         private void mnuAttach_ButtonClick(object sender, EventArgs e) {
-            if (this.VhdFileName == null) { return; }
+            if (this.VhdFileName == null || !mnuAttach.Enabled) { return; }
 
-            using (var form = new AttachForm(new FileInfo(this.VhdFileName), false, false)) {
+            using (var form = new AttachForm(new FileInfo(this.VhdFileName), this.PendingVhdxLog, false)) {
                 form.StartPosition = FormStartPosition.CenterParent;
                 form.ShowDialog(this);
+                if (form.RecoveredFileName != null) { this.OpenFile(form.RecoveredFileName); }
             }
             UpdateData(this.VhdFileName);
             AllowSetForegroundWindowToExplorer();
         }
 
         private void mnuAttachReadOnly_Click(object sender, EventArgs e) {
-            if (this.VhdFileName == null) { return; }
+            if (this.VhdFileName == null || !mnuAttach.Enabled) { return; }
 
             using (var form = new AttachForm(new FileInfo(this.VhdFileName), true, false)) {
                 form.StartPosition = FormStartPosition.CenterParent;
                 form.ShowDialog(this);
+                if (form.RecoveredFileName != null) { this.OpenFile(form.RecoveredFileName); }
             }
             UpdateData(this.VhdFileName);
             AllowSetForegroundWindowToExplorer();
@@ -804,6 +843,13 @@ namespace VhdAttach {
 
 
         private void mnuAutomount_DropDownOpening(object sender, EventArgs e) {
+            this.UpdateAutoMountMenu(ServiceSettings.AutoAttachVhdList);
+        }
+
+        private void UpdateAutoMountMenu(IEnumerable<FileWithOptions> entries) => RefreshAutoMountMenu(entries, null);
+
+        private void RefreshAutoMountMenu(IEnumerable<FileWithOptions> entries, Medo.IO.VirtualDisk disk) {
+            mnuAutomount.ToolTipText = null;
             if (VsuxOperations.IsVsuxPath(this.VhdFileName)) {
                 mnuAutomount.Tag = null;
                 mnuAutomount.Text = "Auto-mount";
@@ -812,32 +858,48 @@ namespace VhdAttach {
                 mnuAutomountDisable.Enabled = false;
                 return;
             }
-            bool isAutoMountNormal = false;
-            bool isAutoMountReadonly = false;
-            foreach (var fwo in ServiceSettings.AutoAttachVhdList) {
-                if ((this.VhdFileName != null) && ((string.Compare(this.VhdFileName, fwo.FileName, StringComparison.OrdinalIgnoreCase) == 0) || (string.Compare(PathHelper.ToServicePath(this.VhdFileName), fwo.FileName, StringComparison.OrdinalIgnoreCase) == 0))) {
-                    isAutoMountNormal = !fwo.ReadOnly;
-                    isAutoMountReadonly = fwo.ReadOnly;
-                    break;
+            var entry = FileWithOptionsCollection.FindEntry(entries, this.VhdFileName);
+            string problem = null;
+            if (!this.PendingVhdxLog && entry != null && !entry.IsNetworkPath) {
+                try {
+                    if (entry.NeedsIdentityConfirmation) {
+                        problem = "Confirm this image before auto-mounting it.";
+                    } else {
+                        // Reuse the information handle on the periodic menu refresh.
+                        var identity = disk == null ? entry.ReadAutoAttachIdentity()
+                            : FileWithOptions.AutoAttachToken(PathGuard.GetIdentity(this.VhdFileName), FileWithOptions.ReadAutoAttachDiskId(disk));
+                        if (identity != entry.AutoAttachIdentity) { problem = "The image at this path has changed."; }
+                    }
+                } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
+                    problem = "Could not verify this image. " + ex.Message;
                 }
             }
 
-            mnuAutomountNormal.Enabled = !isAutoMountNormal;
-            mnuAutomountReadonly.Enabled = !isAutoMountReadonly;
-            mnuAutomountDisable.Enabled = isAutoMountNormal | isAutoMountReadonly;
+            var configured = entry != null;
+            var iso = this.VhdFileName?.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) == true;
+            var canChange = this.VhdFileName != null && !this.PendingVhdxLog && problem == null;
+            mnuAutomountNormal.Enabled = canChange && !iso && entry?.ReadOnly != false;
+            mnuAutomountReadonly.Enabled = canChange && (!configured || (!iso && !entry.ReadOnly));
+            mnuAutomountDisable.Enabled = configured;
 
-            if (this.VhdFileName == null) {
+            if (this.PendingVhdxLog) {
+                mnuAutomount.Enabled = configured;
+                mnuAutomount.Tag = configured ? true : null;
+                mnuAutomount.Text = configured ? "Disable auto-mount" : "Auto-mount";
+                mnuAutomount.Image = mnuAutomountDisable.Image;
+            } else if (this.VhdFileName == null) {
                 mnuAutomount.Tag = null;
                 mnuAutomount.Text = "Auto-mount";
                 mnuAutomount.Image = mnuAutomountDisable.Image;
-            } else if (isAutoMountNormal) {
+            } else if (problem != null) {
+                mnuAutomount.Tag = entry;
+                mnuAutomount.Text = "Check auto-mount";
+                mnuAutomount.ToolTipText = problem + " Click to review it in Options.";
+                mnuAutomount.Image = mnuAutomountDisable.Image;
+            } else if (configured) {
                 mnuAutomount.Tag = true;
                 mnuAutomount.Text = "Auto-mounted";
-                mnuAutomount.Image = mnuAutomountNormal.Image;
-            } else if (isAutoMountReadonly) {
-                mnuAutomount.Tag = true;
-                mnuAutomount.Text = "Auto-mounted";
-                mnuAutomount.Image = mnuAutomountReadonly.Image;
+                mnuAutomount.Image = iso || entry.ReadOnly ? mnuAutomountReadonly.Image : mnuAutomountNormal.Image;
             } else {
                 mnuAutomount.Tag = false;
                 mnuAutomount.Text = "Not auto-mounted";
@@ -846,9 +908,10 @@ namespace VhdAttach {
         }
 
         private void mnuAutomount_ButtonClick(object sender, EventArgs e) {
-            var senderObject = ((ToolStripDropDownItem)sender).Tag as object;
-            if (senderObject != null) {
-                var isMounted = (bool)senderObject;
+            var action = ((ToolStripDropDownItem)sender).Tag;
+            if (action is FileWithOptions entry) {
+                ShowOptions(entry.FileName);
+            } else if (action is bool isMounted) {
                 if (isMounted) {
                     mnuAutomountDisable_Click(null, null);
                 } else {
@@ -857,21 +920,19 @@ namespace VhdAttach {
             }
         }
 
-        private void mnuAutomountNormal_Click(object sender, EventArgs e) {
-            if (VsuxOperations.IsVsuxPath(this.VhdFileName)) { return; }
-            var list = new FileWithOptionsCollection(ServiceSettings.AutoAttachVhdList);
-            list.Remove(this.VhdFileName);
-            list.Add(new FileWithOptions(PathHelper.ToServicePath(this.VhdFileName)));
-            SaveAutomountSettings(list);
-            mnuAutomount_DropDownOpening(null, null);
-        }
+        private void mnuAutomountNormal_Click(object sender, EventArgs e) => SetAutoMountMode(readOnly: false);
 
-        private void mnuAutomountReadonly_Click(object sender, EventArgs e) {
-            if (VsuxOperations.IsVsuxPath(this.VhdFileName)) { return; }
-            var list = new FileWithOptionsCollection(ServiceSettings.AutoAttachVhdList);
-            list.Remove(this.VhdFileName);
-            list.Add(new FileWithOptions(PathHelper.ToServicePath(this.VhdFileName)) { ReadOnly = true });
-            SaveAutomountSettings(list);
+        private void mnuAutomountReadonly_Click(object sender, EventArgs e) => SetAutoMountMode(readOnly: true);
+
+        private void SetAutoMountMode(bool readOnly) {
+            if (this.VhdFileName == null || this.PendingVhdxLog || VsuxOperations.IsVsuxPath(this.VhdFileName)) { return; }
+            try {
+                var list = new FileWithOptionsCollection(ServiceSettings.AutoAttachVhdList);
+                list.SetReadOnly(this.VhdFileName, readOnly);
+                SaveAutomountSettings(list);
+            } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
+                Medo.MessageBox.ShowError(this, "Could not update auto-mount. Review this image in Options.\n\n" + ex.Message);
+            }
             mnuAutomount_DropDownOpening(null, null);
         }
 
@@ -997,8 +1058,10 @@ namespace VhdAttach {
         }
 
 
-        private void mnuAppOptions_Click(object sender, EventArgs e) {
-            using (var form = new SettingsForm()) {
+        private void mnuAppOptions_Click(object sender, EventArgs e) => ShowOptions(null);
+
+        private void ShowOptions(string selectedImagePath) {
+            using (var form = new SettingsForm { SelectedImagePath = selectedImagePath }) {
                 if (form.ShowDialog(this) == DialogResult.OK) {
                     staErrorStolenExtension.Visible = !ServiceSettings.ContextMenuVhd;
                     UpdateData(this.VhdFileName);
@@ -1083,15 +1146,7 @@ namespace VhdAttach {
                 iFile = new FileInfo(filesToOpen[i]);
                 try {
                     if (!iFile.Exists) { throw new IOException("File not found."); }
-                    if (VsuxOperations.IsVsuxPath(iFile.FullName)) {
-                        this.VhdFileName = iFile.FullName;
-                        UpdateData(iFile.FullName);
-                    } else {
-                        var newDocument = new Medo.IO.VirtualDisk(iFile.FullName);
-                        UpdateData(newDocument.FileName);
-                        this.VhdFileName = newDocument.FileName;
-                    }
-                    Recent.Push(iFile.FullName);
+                    this.SelectImage(iFile);
 
                     //send all other files to second instances
                     for (int j = i + 1; j < filesToOpen.Length; ++j) {
@@ -1163,6 +1218,8 @@ namespace VhdAttach {
 
 
         private void tmrUpdateMenu_Tick(object sender, EventArgs e) {
+            // Never contend with a modal repair or detach operation for exclusive access.
+            if (!this.Enabled || this.OwnedForms.Length != 0) { return; }
 #if DEBUG
             var sw = Stopwatch.StartNew();
 #endif
@@ -1183,7 +1240,16 @@ namespace VhdAttach {
             try {
                 mnuRefresh.Enabled = true;
 
-                if (!File.Exists(this.VhdFileName)) { return; }
+                if (!File.Exists(this.VhdFileName)) {
+                    mnuAttach.Enabled = mnuDetach.Enabled = mnuAutomount.Enabled = mnuDrive.Enabled = this.mnuMaintenance.Enabled = false;
+                    return;
+                }
+                var pending = VhdxHeader.NeedsLogReplay(this.VhdFileName);
+                if (pending != this.PendingVhdxLog || (pending && !this.mnuMaintenance.Enabled)) {
+                    this.UpdateData(this.VhdFileName);
+                    return;
+                }
+                if (pending) { return; }
                 using (var document = new Medo.IO.VirtualDisk(this.VhdFileName)) {
                     document.Open(Medo.IO.VirtualDiskAccessMask.GetInfo | Medo.IO.VirtualDiskAccessMask.Detach); //Workaround: The VirtualDiskAccessMask parameter must include the VIRTUAL_DISK_ACCESS_DETACH (0x00040000) flag.
                     string attachedDevice = null;
@@ -1195,8 +1261,9 @@ namespace VhdAttach {
                     mnuDetach.Enabled = !mnuAttach.Enabled;
                     mnuAutomount.Enabled = true;
                     mnuDrive.Enabled = true;
+                    this.mnuMaintenance.Enabled = document.DiskType != Medo.IO.VirtualDiskType.Iso;
                     this.mnuProtectVsux.Enabled = mnuAttach.Enabled && string.Equals(Path.GetExtension(this.VhdFileName), ".vhdx", StringComparison.OrdinalIgnoreCase);
-                    if (!mnuAutomount.DropDownButtonPressed) { mnuAutomount_DropDownOpening(null, null); }
+                    if (!mnuAutomount.DropDownButtonPressed) { RefreshAutoMountMenu(ServiceSettings.AutoAttachVhdList, document); }
                     if (!mnuDrive.DropDownButtonPressed) { mnuDrive_DropDownOpening(null, null); }
                 }
             } catch { }

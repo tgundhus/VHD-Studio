@@ -3,8 +3,80 @@ using System.Text.Json;
 
 namespace VhdStudio.Vsux;
 
+/// <summary>A writer or lock prevented a reliable offline log check.</summary>
+public sealed class VsuxImageInUseException : IOException {
+    internal VsuxImageInUseException(IOException cause)
+        : base("The image is in use. If attached, use Detach & lock first. Otherwise close programs using the image and try again.", cause) { }
+}
+
 public static class VsuxOperations {
     public static bool IsVsuxPath(string path) => string.Equals(Path.GetExtension(path), ".vsux", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Checks an existing file or folder against VSUX backing-volume requirements without opening an image.
+    /// Returns the Windows disk numbers for its volume, or an empty list when extents are unavailable.
+    /// </summary>
+    public static IReadOnlyList<uint> CheckBackingVolume(string path) =>
+        NativeDisk.EnsurePhysicalBackingVolume(path, includeExtents: true);
+
+    /// <summary>Inspects the pending-log flag without opening the Windows virtual-disk provider or writing the image.</summary>
+    /// <exception cref="VsuxImageInUseException">A live writer can legitimately have an active log.</exception>
+    public static bool NeedsLogReplay(string containerPath) {
+        const int sharingViolation = unchecked((int)0x80070020);
+        const int lockViolation = unchecked((int)0x80070021);
+        try {
+            using var image = SignatureFile.Open(ContainerPath(containerPath), allowDamagedSignature: true,
+                allowPendingLog: true, exclusive: false, readOnly: true);
+            return image.NeedsLogReplay;
+        } catch (IOException error) when (error.HResult is sharingViolation or lockViolation) {
+            throw new VsuxImageInUseException(error);
+        }
+    }
+
+    /// <summary>Captures the identity while the caller still holds its verified copy open against writes and replacement.</summary>
+    public static string GetRecoveryCopyIdentity(string recoveryCopyPath) {
+        using var image = SignatureFile.Open(RecoveryCopyPath(recoveryCopyPath), allowDamagedSignature: true, allowPendingLog: true, exclusive: false);
+        return image.FileIdentity;
+    }
+
+    /// <summary>
+    /// Repairs only a new, verified .vhdx working copy. The caller must preserve the original image.
+    /// Recovery does not attach the copy, repair its filesystem or remove password metadata.
+    /// </summary>
+    public static void RecoverVhdxCopy(string recoveryCopyPath, string expectedFileIdentity, DateTime expectedWriteTimeUtc,
+        long expectedLength, Action beforeChange) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedFileIdentity);
+        ArgumentNullException.ThrowIfNull(beforeChange);
+        NativeDisk.RequireElevation();
+        var path = RecoveryCopyPath(recoveryCopyPath);
+        using var folder = SignatureFile.PinDirectory(path);
+        NativeDisk.EnsurePhysicalBackingVolume(path);
+        try {
+            string identity;
+            Guid diskId;
+            using (var image = SignatureFile.Open(path, allowDamagedSignature: true, allowPendingLog: true)) {
+                if (!string.Equals(image.FileIdentity, expectedFileIdentity, StringComparison.Ordinal)) { throw new IOException("The verified recovery copy was replaced. Recovery stopped before changing its signature."); }
+                if (image.Length != expectedLength || image.LastWriteTimeUtc != expectedWriteTimeUtc || !image.NeedsLogReplay) {
+                    throw new IOException("The verified recovery copy changed or no longer needs log replay. Recovery stopped before changing its signature.");
+                }
+                identity = image.FileIdentity;
+                diskId = image.DiskId;
+                beforeChange();
+                image.SetLocked(false);
+            }
+            // Deny deletion/replacement while Windows opens the same validated copy for replay.
+            using (var guard = SignatureFile.Open(path, allowDamagedSignature: true, allowPendingLog: true, exclusive: false)) {
+                MatchIdentity(guard, identity, diskId);
+                if (!guard.HasNormalSignature) { throw new IOException("The recovery copy's signature changed before replay."); }
+                NativeDisk.ReplayLog(path);
+            }
+            using var recovered = SignatureFile.Open(path, allowDamagedSignature: true);
+            MatchIdentity(recovered, identity, diskId);
+            if (!recovered.HasNormalSignature) { throw new IOException("The recovery copy does not have the normal VHDX signature."); }
+        } catch (Exception error) {
+            throw new IOException($"Recovery did not finish. Keep the original image and the working copy at '{path}'. Do not attach the copy read/write or initialize or format it. {error.Message}", error);
+        }
+    }
 
     public static VsuxInfo GetInfo(string containerPath) {
         var path = ContainerPath(containerPath);
@@ -49,22 +121,23 @@ public static class VsuxOperations {
 
     public static void Unlock(string containerPath, string password) => UnlockAuthenticated(ContainerPath(containerPath), password);
 
-    private static UnlockSessionReceipt UnlockAuthenticated(string path, string password) {
+    private static UnlockSessionReceipt UnlockAuthenticated(string path, string password, Action? beforeUnlock = null) {
         using var folder = SignatureFile.PinDirectory(path);
         using var image = SignatureFile.Open(path);
         var descriptor = PasswordDescriptor.ForImage(image, path);
         descriptor.Verify(password); // Raw bounded read and password verification happen before any write.
         var receipt = UnlockSessionReceipt.Capture(image, descriptor);
+        beforeUnlock?.Invoke();
         if (image.IsLocked) { image.SetLocked(false); }
         return receipt;
     }
 
-    public static void Attach(string containerPath, string password, bool readOnly = false) {
+    public static void Attach(string containerPath, string password, bool readOnly = false, Action? beforeUnlock = null) {
         NativeDisk.RequireElevation();
         var path = ContainerPath(containerPath);
         using var folder = SignatureFile.PinDirectory(path);
         NativeDisk.EnsurePhysicalBackingVolume(path);
-        var receipt = UnlockAuthenticated(path, password);
+        var receipt = UnlockAuthenticated(path, password, beforeUnlock);
         try {
             // Hold the authenticated file in place while Windows opens it for mounting.
             using var image = SignatureFile.Open(path, allowPendingLog: true, exclusive: false);
@@ -95,14 +168,27 @@ public static class VsuxOperations {
 
     public static void Lock(string containerPath, string password) {
         ArgumentNullException.ThrowIfNull(password);
-        LockAuthenticated(ContainerPath(containerPath), password);
+        DetachAndLock(containerPath, password);
     }
 
-    public static void LockUsingSession(string containerPath) => LockAuthenticated(ContainerPath(containerPath), password: null);
+    public static void LockUsingSession(string containerPath) => DetachAndLock(containerPath, password: null);
 
-    private static void LockAuthenticated(string path, string? password) {
+    public static bool IsLockedForRemoval(string path) {
+        using var image = SignatureFile.Open(ContainerPath(path), allowPendingLog: true, exclusive: false, readOnly: true);
+        return image.IsLocked;
+    }
+
+    // Run the selection check while the authenticated file is pinned, even after a UAC or password prompt.
+    public static void LockForRemoval(string path, string? password, Action verifySelection) =>
+        DetachAndLock(path, password, verifySelection ?? throw new ArgumentNullException(nameof(verifySelection)));
+
+    /// <summary>Lock using a password or, if null, a verified unlock session.</summary>
+    /// <returns>True only for a verified detach followed by a successful lock. False if already detached.</returns>
+    public static bool DetachAndLock(string containerPath, string? password, Action? verifySelection = null) {
+        var path = ContainerPath(containerPath);
         using var folder = SignatureFile.PinDirectory(path);
         UnlockSessionReceipt receipt;
+        bool didDetach;
         using (var image = SignatureFile.Open(path, allowPendingLog: true, exclusive: false)) {
             var descriptor = PasswordDescriptor.ForImage(image, path);
             if (password != null) {
@@ -112,7 +198,8 @@ public static class VsuxOperations {
                 receipt = UnlockSessionStore.Read(image.DiskId) ?? throw new UnauthorizedAccessException("Enter the drive password to detach and lock this image.");
                 if (!receipt.Matches(image, descriptor)) { throw new UnauthorizedAccessException("The unlock session does not match this image. Enter the drive password."); }
             }
-            if (!image.IsLocked) { NativeDisk.Detach(path); }
+            verifySelection?.Invoke();
+            didDetach = !image.IsLocked && NativeDisk.Detach(path);
         }
         using var detached = SignatureFile.Open(path);
         var currentDescriptor = PasswordDescriptor.ForImage(detached, path);
@@ -121,6 +208,7 @@ public static class VsuxOperations {
         if (password != null) { currentDescriptor.Verify(password); }
         if (!detached.IsLocked) { detached.SetLocked(true); }
         UnlockSessionStore.Clear(detached.DiskId, receipt.FileIdentity);
+        return didDetach;
     }
 
     public static void MakeSelfContained(string containerPath, string password) {
@@ -259,6 +347,12 @@ public static class VsuxOperations {
     private static string ContainerPath(string path) {
         var full = SignatureFile.ValidatePath(path);
         if (!full.EndsWith(".vsux", StringComparison.OrdinalIgnoreCase)) { throw new ArgumentException("Choose a .vsux container."); }
+        return full;
+    }
+
+    private static string RecoveryCopyPath(string path) {
+        var full = SignatureFile.ValidatePath(path);
+        if (!full.EndsWith(".vhdx", StringComparison.OrdinalIgnoreCase)) { throw new ArgumentException("Recovery requires a separate verified .vhdx copy; the original VSUX must be preserved.", nameof(path)); }
         return full;
     }
 }

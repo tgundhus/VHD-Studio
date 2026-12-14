@@ -19,9 +19,12 @@
   <ItemGroup>
     <Compile Include="..\VhdAttach-Service\FileWithOptions.cs" Link="Shared\FileWithOptions.cs" />
     <Compile Include="..\VhdAttach-Service\ServiceSettings.cs" Link="Shared\ServiceSettings.cs" />
+    <Compile Include="..\VhdAttach-Service\StrictSafety.cs" Link="Shared\StrictSafety.cs" />
+    <Compile Include="..\VhdAttach-Service\ImageSession.cs" Link="Shared\ImageSession.cs" />
     <Compile Include="..\VhdAttach-Service\Volume.cs" Link="Shared\Volume.cs" />
     <Compile Include="..\VhdAttach-Service\Branding.cs" Link="Shared\Branding.cs" />
     <Compile Include="..\VhdAttach-Service\VirtualDiskImage.cs" Link="Shared\VirtualDiskImage.cs" />
+    <Compile Include="..\VhdAttach-Service\MaintenanceSelection.cs" Link="Shared\MaintenanceSelection.cs" />
     <Compile Include="..\VhdAttach-Service\VhdxHeader.cs" Link="Shared\VhdxHeader.cs" />
     <Compile Include="..\VhdAttach-Service\VolumeLock.cs" Link="Shared\VolumeLock.cs" />
     <Compile Include="..\VhdAttach-Service\PathGuard.cs" Link="Shared\PathGuard.cs" />

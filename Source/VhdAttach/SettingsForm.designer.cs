@@ -53,10 +53,13 @@ namespace VhdAttach {
             this.buttonVhdReadOnly = new System.Windows.Forms.ToolStripButton();
             this.buttonVhdRemove = new System.Windows.Forms.Button();
             this.buttonVhdAdd = new System.Windows.Forms.Button();
+            this.buttonConfirmImage = new System.Windows.Forms.Button();
             this.listAutoAttach = new System.Windows.Forms.ListView();
             this.columnFileName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.columnIdentity = new System.Windows.Forms.ColumnHeader();
             this.imagesAutoAttach = new System.Windows.Forms.ImageList(this.components);
-            this.btnRegisterExtensionVhd = new System.Windows.Forms.Button();
+            this.btnRepairExplorer = new System.Windows.Forms.Button();
+            this.btnExplorerDiagnostics = new System.Windows.Forms.Button();
             ((System.ComponentModel.ISupportInitialize)(this.erp)).BeginInit();
             this.groupContextMenu.SuspendLayout();
             this.groupDefaultAction.SuspendLayout();
@@ -72,7 +75,7 @@ namespace VhdAttach {
             this.buttonCancel.Margin = new System.Windows.Forms.Padding(3, 15, 3, 3);
             this.buttonCancel.Name = "buttonCancel";
             this.buttonCancel.Size = new System.Drawing.Size(100, 28);
-            this.buttonCancel.TabIndex = 5;
+            this.buttonCancel.TabIndex = 6;
             this.buttonCancel.Text = "Cancel";
             this.buttonCancel.UseVisualStyleBackColor = true;
             // 
@@ -84,7 +87,7 @@ namespace VhdAttach {
             this.buttonOk.Margin = new System.Windows.Forms.Padding(3, 15, 3, 3);
             this.buttonOk.Name = "buttonOk";
             this.buttonOk.Size = new System.Drawing.Size(100, 28);
-            this.buttonOk.TabIndex = 4;
+            this.buttonOk.TabIndex = 5;
             this.buttonOk.Text = "OK";
             this.buttonOk.UseVisualStyleBackColor = true;
             this.buttonOk.Click += new System.EventHandler(this.buttonOk_Click);
@@ -134,7 +137,7 @@ namespace VhdAttach {
             this.comboDefaultIso.SelectedIndexChanged += new System.EventHandler(this.DefaultActionChanged);
             this.labelDefaultHint.Location = new System.Drawing.Point(12, 92);
             this.labelDefaultHint.Size = new System.Drawing.Size(606, 34);
-            this.labelDefaultHint.Text = "The selected default is kept in the menu. Windows default preserves other apps' choices.";
+            this.labelDefaultHint.Text = "Explorer changes apply to all users and require administrator approval.";
             // 
             // groupContextMenu
             // 
@@ -263,6 +266,7 @@ namespace VhdAttach {
             this.groupAutoAttach.Controls.Add(this.toolVhdOrder);
             this.groupAutoAttach.Controls.Add(this.buttonVhdRemove);
             this.groupAutoAttach.Controls.Add(this.buttonVhdAdd);
+            this.groupAutoAttach.Controls.Add(this.buttonConfirmImage);
             this.groupAutoAttach.Controls.Add(this.listAutoAttach);
             this.groupAutoAttach.Location = new System.Drawing.Point(12, 302);
             this.groupAutoAttach.Margin = new System.Windows.Forms.Padding(3, 9, 3, 3);
@@ -270,7 +274,7 @@ namespace VhdAttach {
             this.groupAutoAttach.Size = new System.Drawing.Size(636, 215);
             this.groupAutoAttach.TabIndex = 2;
             this.groupAutoAttach.TabStop = false;
-            this.groupAutoAttach.Text = "Auto-attach VHDs";
+            this.groupAutoAttach.Text = "Auto-mount at startup";
             // 
             // toolVhdOrder
             // 
@@ -320,6 +324,7 @@ namespace VhdAttach {
             // buttonVhdReadOnly
             // 
             this.buttonVhdReadOnly.CheckOnClick = true;
+            this.buttonVhdReadOnly.Enabled = false;
             this.buttonVhdReadOnly.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Image;
             this.buttonVhdReadOnly.Image = global::VhdAttach.Properties.Resources.buttonVhdReadOnly_16;
             this.buttonVhdReadOnly.ImageTransparentColor = System.Drawing.Color.Magenta;
@@ -351,6 +356,18 @@ namespace VhdAttach {
             this.buttonVhdAdd.Text = "&Add";
             this.buttonVhdAdd.UseVisualStyleBackColor = true;
             this.buttonVhdAdd.Click += new System.EventHandler(this.buttonVhdAdd_Click);
+            //
+            // buttonConfirmImage
+            //
+            this.buttonConfirmImage.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left;
+            this.buttonConfirmImage.Enabled = false;
+            this.buttonConfirmImage.Location = new System.Drawing.Point(218, 181);
+            this.buttonConfirmImage.Name = "buttonConfirmImage";
+            this.buttonConfirmImage.Size = new System.Drawing.Size(165, 28);
+            this.buttonConfirmImage.TabIndex = 4;
+            this.buttonConfirmImage.Text = "&Confirm image…";
+            this.buttonConfirmImage.UseVisualStyleBackColor = true;
+            this.buttonConfirmImage.Click += new System.EventHandler(this.buttonConfirmImage_Click);
             // 
             // listAutoAttach
             // 
@@ -358,7 +375,8 @@ namespace VhdAttach {
             | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
             this.listAutoAttach.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
-            this.columnFileName});
+            this.columnFileName,
+            this.columnIdentity});
             this.listAutoAttach.FullRowSelect = true;
             this.listAutoAttach.GridLines = true;
             this.listAutoAttach.HeaderStyle = System.Windows.Forms.ColumnHeaderStyle.Nonclickable;
@@ -380,25 +398,37 @@ namespace VhdAttach {
             // 
             this.columnFileName.Text = "File name";
             this.columnFileName.Width = 200;
+            this.columnIdentity.Text = "Image identity";
+            this.columnIdentity.Width = 235;
             // 
             // imagesAutoAttach
             // 
             this.imagesAutoAttach.ColorDepth = System.Windows.Forms.ColorDepth.Depth8Bit;
             this.imagesAutoAttach.ImageSize = new System.Drawing.Size(16, 16);
             this.imagesAutoAttach.TransparentColor = System.Drawing.Color.Transparent;
-            // 
-            // btnRegisterExtensionVhd
-            // 
-            this.btnRegisterExtensionVhd.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
-            this.btnRegisterExtensionVhd.Location = new System.Drawing.Point(12, 529);
-            this.btnRegisterExtensionVhd.Margin = new System.Windows.Forms.Padding(3, 15, 3, 3);
-            this.btnRegisterExtensionVhd.Name = "btnRegisterExtensionVhd";
-            this.btnRegisterExtensionVhd.Size = new System.Drawing.Size(149, 28);
-            this.btnRegisterExtensionVhd.TabIndex = 3;
-            this.btnRegisterExtensionVhd.Text = "&Register extension";
-            this.btnRegisterExtensionVhd.UseVisualStyleBackColor = true;
-            this.btnRegisterExtensionVhd.Visible = false;
-            this.btnRegisterExtensionVhd.Click += new System.EventHandler(this.btnRegisterExtensionVhd_Click);
+            //
+            // btnRepairExplorer
+            //
+            this.btnRepairExplorer.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.btnRepairExplorer.Location = new System.Drawing.Point(210, 529);
+            this.btnRepairExplorer.Margin = new System.Windows.Forms.Padding(3, 15, 3, 3);
+            this.btnRepairExplorer.Name = "btnRepairExplorer";
+            this.btnRepairExplorer.Size = new System.Drawing.Size(218, 28);
+            this.btnRepairExplorer.TabIndex = 4;
+            this.btnRepairExplorer.Text = "Repair &Explorer integration";
+            this.btnRepairExplorer.UseVisualStyleBackColor = true;
+            this.btnRepairExplorer.Click += new System.EventHandler(this.btnRepairExplorer_Click);
+            //
+            // btnExplorerDiagnostics
+            //
+            this.btnExplorerDiagnostics.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left;
+            this.btnExplorerDiagnostics.Location = new System.Drawing.Point(12, 529);
+            this.btnExplorerDiagnostics.Name = "btnExplorerDiagnostics";
+            this.btnExplorerDiagnostics.Size = new System.Drawing.Size(192, 28);
+            this.btnExplorerDiagnostics.TabIndex = 3;
+            this.btnExplorerDiagnostics.Text = "Explorer &diagnostics…";
+            this.btnExplorerDiagnostics.UseVisualStyleBackColor = true;
+            this.btnExplorerDiagnostics.Click += new System.EventHandler(this.btnExplorerDiagnostics_Click);
             // 
             // SettingsForm
             // 
@@ -408,7 +438,8 @@ namespace VhdAttach {
             this.CancelButton = this.buttonCancel;
             this.ClientSize = new System.Drawing.Size(660, 569);
             this.Controls.Add(this.groupDefaultAction);
-            this.Controls.Add(this.btnRegisterExtensionVhd);
+            this.Controls.Add(this.btnExplorerDiagnostics);
+            this.Controls.Add(this.btnRepairExplorer);
             this.Controls.Add(this.groupAutoAttach);
             this.Controls.Add(this.groupContextMenu);
             this.Controls.Add(this.buttonCancel);
@@ -457,14 +488,17 @@ namespace VhdAttach {
         private System.Windows.Forms.GroupBox groupAutoAttach;
         private System.Windows.Forms.Button buttonVhdRemove;
         private System.Windows.Forms.Button buttonVhdAdd;
+        private System.Windows.Forms.Button buttonConfirmImage;
         private System.Windows.Forms.ListView listAutoAttach;
         private System.Windows.Forms.ColumnHeader columnFileName;
+        private System.Windows.Forms.ColumnHeader columnIdentity;
         private System.Windows.Forms.ToolStrip toolVhdOrder;
         private System.Windows.Forms.ToolStripButton buttonMoveVhdUp;
         private System.Windows.Forms.ToolStripButton buttonMoveVhdDown;
         private System.Windows.Forms.ImageList imagesAutoAttach;
         private System.Windows.Forms.CheckBox checkVhdAttachReadOnly;
-        private System.Windows.Forms.Button btnRegisterExtensionVhd;
+        private System.Windows.Forms.Button btnRepairExplorer;
+        private System.Windows.Forms.Button btnExplorerDiagnostics;
         private System.Windows.Forms.ToolStripButton buttonVhdReadOnly;
         private System.Windows.Forms.CheckBox checkIsoDetach;
         private System.Windows.Forms.CheckBox checkIsoAttachReadOnly;

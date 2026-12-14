@@ -9,14 +9,14 @@ using VhdStudio.Vsux;
 namespace VhdAttach {
     internal partial class DetachForm : Form {
 
-        private IList<FileInfo> _files;
-        private List<Exception> _exceptions;
-        private DialogResult VsuxResult = DialogResult.OK;
+        private readonly IList<FileInfo> _files;
+        private readonly DetachBatch Batch = new();
 
 
         public DetachForm(IList<FileInfo> file) {
             InitializeComponent();
             this.Font = SystemFonts.MessageBoxFont;
+            this.ControlBox = false; // Wait for the detach result before allowing the command to exit.
 
             this._files = file;
         }
@@ -35,7 +35,6 @@ namespace VhdAttach {
 
 
         private void bw_DoWork(object sender, DoWorkEventArgs e) {
-            this._exceptions = new List<Exception>();
             FileInfo iFile = null;
             try {
                 for (var i = 0; i < this._files.Count; ++i) {
@@ -43,31 +42,21 @@ namespace VhdAttach {
                     bw.ReportProgress(-1, iFile.Name);
 
                     if (VsuxOperations.IsVsuxPath(iFile.FullName)) {
-                        this.VsuxResult = (DialogResult)this.Invoke((Func<DialogResult>)(() => VsuxForm.RunOperation(this, "Lock", iFile.FullName)));
-                        if (this.VsuxResult != DialogResult.OK) { break; }
+                        var result = this.Invoke(() => VsuxForm.RunOperation(this, "Lock", iFile.FullName));
+                        this.Batch.RecordLock(iFile.FullName, result);
+                        if (result != DialogResult.OK) { break; }
                         continue;
                     }
 
                     Utility.FixServiceErrorsIfNeeded();
-                    var res = PipeClient.Detach(iFile.FullName, false);
-                    while (res.IsInUse) { //files are open: never cut them off without asking
-                        var name = iFile.Name;
-                        var message = res.Message;
-                        var choice = (InUseChoice)this.Invoke((Func<InUseChoice>)(() => InUsePrompt.Ask(this, name, message)));
-                        if (choice == InUseChoice.Cancel) { break; }
-                        res = PipeClient.Detach(iFile.FullName, choice == InUseChoice.Force);
-                    }
-                    if (res.IsInUse) { continue; } //user cancelled; disk stays attached
-                    if (res.IsError) {
-                        this._exceptions.Add(new InvalidOperationException(iFile.Name, new Exception(res.Message)));
-                    }
+                    this.Batch.Detach(iFile.FullName, force => PipeClient.Detach(iFile.FullName, force),
+                        message => this.Invoke(() => InUsePrompt.Ask(this, iFile.Name, message)));
                 }
             } catch (IOException) {
-                this._exceptions.Add(new InvalidOperationException(iFile.Name, new Exception(Messages.ServiceIOException)));
+                this.Batch.Fail(iFile.FullName, Messages.ServiceIOException);
             } catch (Exception ex) {
-                this._exceptions.Add(new InvalidOperationException(iFile.Name, ex));
+                this.Batch.Fail(iFile.FullName, ex.Message);
             }
-            if (this._exceptions.Count > 0) { throw new InvalidOperationException(); }
         }
 
         private void bw_ProgressChanged(object sender, ProgressChangedEventArgs e) {
@@ -77,23 +66,7 @@ namespace VhdAttach {
         private void bw_RunWorkerCompleted(object sender, RunWorkerCompletedEventArgs e) {
             if (this.IsDisposed) { return; }
 
-            this.progress.Value = 100;
-            Medo.Windows.Forms.TaskbarProgress.SetPercentage(100);
-            if (e.Error == null && this.VsuxResult == DialogResult.OK) {
-                Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.Normal);
-                this.DialogResult = DialogResult.OK;
-            } else if (e.Error != null) {
-                Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.Error);
-                System.Environment.ExitCode = 1;
-                foreach (var iException in this._exceptions) {
-                    Medo.MessageBox.ShowError(this, string.Format("Virtual disk file \"{0}\" cannot be detached.\n\n{1}", iException.Message, iException.InnerException.Message));
-                }
-                this.DialogResult = DialogResult.Abort;
-            } else {
-                System.Environment.ExitCode = this.VsuxResult == DialogResult.Cancel ? 2 : 1;
-                this.DialogResult = this.VsuxResult;
-            }
-            this.Close();
+            this.Batch.Complete(this, e.Error);
         }
 
     }

@@ -3,6 +3,37 @@
 ## Unreleased
 
 ### New
+- **Safety → Safely disconnect external drive…** reviews a supported USB disk, detaches
+  its listed images without force, checks VSUX locks and requests removal through Windows.
+  If removal cannot be confirmed, keep the device connected.
+- **Check interrupted sessions…** detects tracked images on returned USB or removable drives
+  without a confirmed detach. Check them read-only and detach cleanly before writing.
+- **Back up or resume…** copies one detached image to a new local path, including another
+  physical drive. Pause, restart Windows and resume after checking the saved bytes.
+  Local Maintenance backups and VSUX recovery copies can also resume. VHD Studio checks
+  saved bytes against the original and verifies the full copy with SHA-256. If a final
+  write was interrupted, it can preserve the unverified portion separately with your
+  consent before recopying it. A mismatch within a verified checkpoint stops the copy.
+- **Continue verified copy** rechecks a completed VSUX recovery copy and its original
+  after an interruption before replay. Keep the `.vhdx` and matching `.vhdx.partial.resume`
+  file. A replay that has already started cannot resume.
+- **Recovery Center…** lists recent backups, metadata snapshots and repair records.
+  Manual and local Maintenance backups retain protected SHA-256 receipts beyond recent
+  history. Browse to an older or renamed backup to check its hash without mounting it.
+- **Strict data safety…** lets an administrator require verified full backups before
+  in-place Maintenance changes and block forced detach and unattended log replay.
+  Pending VSUX logs use full-copy recovery in this mode.
+- **Options → Explorer diagnostics…** compares the saved action with the command Windows
+  resolves separately for VHD, VHDX and ISO. Refresh checks without opening an image.
+- By default, a pending-log Attach failure for VHDX or VSUX offers **Repair original with metadata backup…**
+  for in-place Windows log replay after a verified metadata snapshot; VSUX also offers
+  **Recover a VHDX copy…** to preserve the source. In-place repair requires typing **REPLAY** and
+  warns that the original changes and its layout-dependent snapshot is not a full backup or undo
+  guarantee; source identity and metadata hashes are rechecked before writes, and post-repair
+  metadata and a report are retained. Recovery never formats, deletes files, runs filesystem repair
+  or automatically rolls metadata back. Interactive ordinary VHDX Attach now stops before service
+  log replay; successful recovery continues with read-only attachment. Maintenance's full-backup
+  Replay log route remains available.
 - Explorer's default double-click action is configurable separately from its menu entries in
   Options. VHD/VHDX support Open in VHD Studio, Attach, Attach (read-only), Maintenance and
   Windows default; ISO offers Open, read-only Attach and Windows default. Maintenance now
@@ -15,6 +46,47 @@
   preparation. Timeouts and interrupted requests are recorded without automatically retrying.
 
 ### Fixed
+- Normal detach of tracked external images and detach in strict mode now require verified
+  volume locks, flushes of writable volumes, dismounts and detachment. Failed or forced
+  detaches leave the session unconfirmed. Relocking an already detached VSUX also leaves
+  the warning in place until VHD Studio detaches and locks the mounted image.
+- Startup auto-mount checks each local image's volume and file IDs, plus the disk ID for
+  VHD and VHDX. For older or mismatched entries, review the file in **Options**, choose
+  **Confirm image…** and click **OK**. **Check auto-mount** on the toolbar opens the entry.
+  Read-only changes keep the folder mount, drive-letter setting and order.
+- After failed or cancelled fixed VHD creation, cleanup uses only the original file handle.
+  VHD Studio retains and reports any output it cannot verify after creation or conversion.
+- Backups and VSUX working copies warn when the destination shares a physical disk with
+  the source or Windows cannot confirm the disks are separate. VSUX recovery also checks
+  for unsupported virtual destinations before copying.
+- Interrupted sessions block offline Maintenance changes and VSUX protection, upgrade and
+  conversion back until a clean detach. Explicit log recovery remains available. Temporary
+  attachments for partition extension also check sessions and report detach failures.
+- USB removal checks for moved or renamed VSUX files by file ID on the same volume where
+  supported. An unresolved VSUX session blocks removal.
+- Startup auto-mount skips a detected pending VHDX log, records the reason and leaves
+  recovery to the user. You can turn off auto-mount while the log is pending.
+- Maintenance checks the selected image and parent identities through backup verification.
+  Pausing or cancelling a backup stops the next disk operation, even at the end of verification.
+  Backup cleanup checks file identity before removing incomplete output. Full image backups
+  stop if the destination inherits Windows Encrypting File System (EFS) encryption.
+- Cancelling a busy disk's detach reports that it remains attached. The desktop detach
+  commands return exit code 2 for cancellation or 1 if any disk failed.
+- The main window reports pending logs on locked VSUX images. A cancelled or failed
+  attachment after in-place repair triggers a status check and can offer **Detach & lock**.
+- **Repair Explorer integration** refreshes VHD Studio's saved commands. Options validates
+  changes before saving and reports partial failures. Setup preserves other applications'
+  VHD, VHDX and ISO registrations.
+- Long install paths no longer cause a startup failure when calculating the application ID.
+- VHD Studio follows the selected Explorer action through its registered **Open with** handler.
+  Options checks the effective command separately for VHD, VHDX and ISO. The service requires
+  administrator approval for machine-wide Explorer changes.
+- The main window offers pending-log recovery even when Windows would deny opening a VHDX.
+  Maintenance keeps the verified full backup with its pending log while repairing the original.
+  VSUX recovery stays disabled while a writer has the image open.
+- Metadata checks run in the background. The selected backup folder survives elevation,
+  including drive roots. Recovery distinguishes cancellation from failure and retries
+  attachment at most once, read-only.
 - Uninstall removes VHD Studio's VHD/VHDX and ISO default actions even after an upgrade to a
   different install directory. Relocation verifies the previous install's service path before
   stopping it, and preserves the selected Explorer defaults while refreshing their commands.

@@ -108,11 +108,12 @@ namespace VhdAttachService {
                         AuditLog.Succeeded("Auto-attach", fwo.ToString(), "already attached");
                         continue;
                     }
-                    using (var service = PipeCaller.ForService()) { //entries were access-checked when saved; at boot paths are re-pinned (no links, no hard links)
-                        AuditLog.Started("Auto-attach", fwo.ToString());
-                        AttachHelper.Attach(fwo, service, initializeDisk: false, strictPaths: true);
-                        AuditLog.Succeeded("Auto-attach", fwo.ToString());
+                    AuditLog.Started("Auto-attach", fwo.ToString());
+                    if (!AttachHelper.TryAutoAttach(fwo, out var reason)) {
+                        AuditLog.Succeeded("Auto-attach skipped", fwo.FileName, reason);
+                        continue;
                     }
+                    AuditLog.Succeeded("Auto-attach", fwo.ToString());
 
                 } catch (Exception ex) {
                     if (failedList != null) { failedList.Add(fwo); }

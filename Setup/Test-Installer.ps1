@@ -3,7 +3,8 @@
     Exercises real installers and upgrades only on disposable GitHub-hosted Windows runners.
 .DESCRIPTION
     Installs the previous release, upgrades services that hang while stopping or remain alive
-    after reporting stopped, switches between runtime modes and install directories, then uninstalls. Never run on
+    after reporting stopped, switches between runtime modes and install directories, and checks
+    file associations over upgrades, uninstall and a fresh install. Never run on
     a development PC: the script deliberately replaces its own temporary VhdStudio service.
 #>
 [CmdletBinding()]
@@ -40,9 +41,11 @@ New-Item -ItemType Directory -Path $ResultsDirectory -Force | Out-Null
 $testRoot = Join-Path $env:RUNNER_TEMP ('VhdStudio-Installer-' + [guid]::NewGuid().ToString('N'))
 $appDirectory = Join-Path $testRoot 'Installed App'
 $movedAppDirectory = Join-Path $testRoot 'Moved App'
-if ([Math]::Max($appDirectory.Length, $movedAppDirectory.Length) -ge 128) { throw 'The fixture paths must be shorter than 128 characters.' }
+if ($appDirectory.Length -ge 128) { throw 'The previous release needs a fixture path shorter than 128 characters.' }
+# Exercise the former startup failure for directory lengths 128–146 via the existing no-image /attach probe.
+$freshAppDirectory = Join-Path $testRoot ('Fresh App'.PadRight(134 - $testRoot.Length, 'x'))
 $servicePath = Join-Path $appDirectory 'VhdStudioService.exe'
-$ownedAppDirectories = @($appDirectory, $movedAppDirectory)
+$ownedAppDirectories = @($appDirectory, $freshAppDirectory, $movedAppDirectory)
 New-Item -ItemType Directory -Path $testRoot, (Join-Path $testRoot 'Fixture'), (Join-Path $testRoot 'Unrelated') | Out-Null
 $ownedProcesses = [Collections.Generic.List[Diagnostics.Process]]::new()
 
@@ -115,6 +118,25 @@ function Assert-Runtime([string] $CaseName, [bool] $Standalone, [bool] $RequireG
 function Install-Product([string] $Installer, [string] $CaseName, [bool] $Standalone, [bool] $RequireGlobalSearch = $true) {
     Invoke-Bounded $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR=' + $appDirectory), ('/LOG=' + (Join-Path $ResultsDirectory ($CaseName + '-setup.log'))))
     Assert-Runtime $CaseName $Standalone $RequireGlobalSearch
+    if ($Installer -ne $PreviousInstaller) { Assert-ExtensionDefaults }
+}
+
+# Exercise each extension's default ProgID independently of the Windows.*File default verb.
+$extensionDefaults = @{ '.vhd' = 'OtherApp.Vhd'; '.vhdx' = 'OtherApp.Vhdx'; '.iso' = 'OtherApp.Iso' }
+function Set-AssociationFixture([string] $Subkey, [string] $Value) {
+    $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey("Software\Classes\$Subkey")
+    try { $key.SetValue('', $Value) } finally { $key.Dispose() }
+}
+
+function Assert-AssociationDefault([string] $Subkey, [string] $Expected) {
+    $value = [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\Software\Classes\$Subkey", '', $null)
+    if ($value -cne $Expected) { throw "Expected '$Expected' for $Subkey but found '$value'." }
+}
+
+function Assert-ExtensionDefaults {
+    foreach ($extension in $extensionDefaults.Keys) {
+        Assert-AssociationDefault $extension $extensionDefaults[$extension]
+    }
 }
 
 function Set-ExplorerDefaultFixture([string] $ClassName, [string] $Verb) {
@@ -129,6 +151,12 @@ function Set-ExplorerDefaultFixture([string] $ClassName, [string] $Verb) {
 }
 
 function Assert-ExplorerDefault([string] $ClassName, [string] $Verb, [string] $Parameters) {
+    $handler = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('Software\Classes\Applications\VhdStudio.exe\shell\open\command')
+    try {
+        if (-not $handler -or $handler.GetValue('') -ne ('"' + (Join-Path $appDirectory 'VhdStudio.exe') + '" /explorer "%1"')) {
+            throw 'Open with VHD Studio must route Explorer launches through the current install.'
+        }
+    } finally { if ($handler) { $handler.Dispose() } }
     $shell = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("Software\Classes\$ClassName\shell")
     try {
         if (-not $shell -or $shell.GetValue('') -ne $Verb) { throw "Upgrade changed the default for $ClassName ($Verb)." }
@@ -199,6 +227,10 @@ $unrelated = $null
 Start-Transcript -Path (Join-Path $ResultsDirectory 'smoke.log') -Force | Out-Null
 try {
     Install-Product $PreviousInstaller 'baseline-previous-release' $false $false
+    # The previous release cleared extension defaults. Simulate another app being selected since then.
+    foreach ($extension in $extensionDefaults.Keys) {
+        Set-AssociationFixture $extension $extensionDefaults[$extension]
+    }
     # The VHD read-only menu task is unchecked in the previous install. Its selected default must survive anyway.
     Set-ExplorerDefaultFixture 'Windows.VhdFile' 'VhdAttach-AttachReadOnly'
     Set-ExplorerDefaultFixture 'Windows.IsoFile' 'VhdAttach-AttachReadOnly'
@@ -216,7 +248,11 @@ try {
 
     Set-ExplorerDefaultFixture 'Windows.VhdFile' 'VhdStudio-Maintain'
     Set-ExplorerDefaultFixture 'Windows.IsoFile' 'mount'
+    Set-AssociationFixture '.vhd' 'VhdAttachFile'
+    $extensionDefaults['.vhd'] = 'Windows.VhdFile'
     Install-Product $StandaloneInstaller 'regular-to-standalone' $true
+    $extensionDefaults['.vhd'] = 'OtherApp.Vhd'
+    Set-AssociationFixture '.vhd' $extensionDefaults['.vhd']
     Assert-ExplorerDefault 'Windows.VhdFile' 'VhdStudio-Maintain' '/maintain'
     Assert-ExplorerDefault 'Windows.IsoFile' 'mount'
     if (-not (Test-Path -LiteralPath (Join-Path $appDirectory 'hostfxr.dll'))) { throw 'Standalone runtime fixture is missing hostfxr.dll.' }
@@ -236,6 +272,23 @@ try {
     Install-Product $RegularInstaller 'upgrade-already-stopped-process-alive' $false
     if (-not $orphan.HasExited) { throw 'The already-stopped service process survived the upgrade.' }
     if ($unrelated.HasExited) { throw 'An unrelated same-name process was killed during orphan cleanup.' }
+
+    # Old logs in the original directory include unconditional uninsdeletevalue records for both verbs.
+    foreach ($className in 'Windows.VhdFile', 'Windows.IsoFile') {
+        Set-AssociationFixture "$className\shell" 'OtherApp-Open'
+    }
+    Invoke-Bounded (Join-Path $appDirectory 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG=' + (Join-Path $ResultsDirectory 'uninstall-upgraded.log')))
+    if (Get-Service VhdStudio -ErrorAction SilentlyContinue) { throw 'Same-directory uninstall left its service registered.' }
+    Assert-ExtensionDefaults
+    foreach ($className in 'Windows.VhdFile', 'Windows.IsoFile') {
+        Assert-AssociationDefault "$className\shell" 'OtherApp-Open'
+    }
+    $appDirectory = $freshAppDirectory
+    $servicePath = Join-Path $appDirectory 'VhdStudioService.exe'
+    Install-Product $RegularInstaller 'fresh-with-other-associations' $false
+    foreach ($className in 'Windows.VhdFile', 'Windows.IsoFile') {
+        Assert-AssociationDefault "$className\shell" 'OtherApp-Open'
+    }
 
     # A different directory creates a new uninstall log; cleanup cannot rely on the old log's default records.
     Set-ExplorerDefaultFixture 'Windows.VhdFile' 'VhdStudio-Maintain'
@@ -263,6 +316,10 @@ try {
     if (Test-Path -LiteralPath $servicePath) { throw 'Uninstall left the installed service executable on disk.' }
     if ((Get-Content -LiteralPath $uninstallLog -Raw) -match 'Failed to delete the file') { throw 'Uninstall failed to delete installed files; inspect its log.' }
     if (Get-Service VhdStudio -ErrorAction SilentlyContinue) { throw 'Uninstall left its service registered.' }
+    Assert-ExtensionDefaults
+    if (Test-Path -LiteralPath 'HKLM:\Software\Classes\Applications\VhdStudio.exe\shell\open\command') {
+        throw 'Uninstall left the Explorer application handler registered.'
+    }
     foreach ($className in @('Windows.VhdFile', 'Windows.IsoFile')) {
         $shell = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("Software\Classes\$className\shell")
         try {
@@ -277,7 +334,7 @@ try {
     }
     if ($unrelated.HasExited) { throw 'Uninstall killed an unrelated same-name process.' }
     if ((Get-DiskSnapshot) -ne $disksBefore) { throw 'Disk inventory changed while exercising installers.' }
-    Write-Host 'PASS installer upgrades, both runtime modes, directory relocation, exact-process shutdown and default cleanup on uninstall'
+    Write-Host 'PASS installer upgrades, runtime modes, relocation, service shutdown, third-party associations and uninstall cleanup'
 } finally {
     # Cleanup is restricted to the test-owned path and recorded child process handles.
     $record = Get-ServiceRecord

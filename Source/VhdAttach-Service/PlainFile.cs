@@ -37,23 +37,33 @@ namespace VhdAttachCommon {
                 File.Decrypt(path); //EFS: only the owner (or a recovery agent) can do this
             }
             if ((File.GetAttributes(path) & (FileAttributes.Compressed | FileAttributes.SparseFile)) != 0) {
-                using (var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) {
-                    if ((File.GetAttributes(path) & FileAttributes.Compressed) != 0) {
-                        ushort none = 0; //COMPRESSION_FORMAT_NONE: the file system rewrites the data uncompressed
-                        int returned = 0;
-                        if (!NativeMethods.DeviceIoControl(handle, NativeMethods.FSCTL_SET_COMPRESSION, ref none, sizeof(ushort), IntPtr.Zero, 0, ref returned, IntPtr.Zero)) { throw new Win32Exception(); }
-                    }
-                    if ((File.GetAttributes(path) & FileAttributes.SparseFile) != 0) {
-                        byte setSparse = 0; //FILE_SET_SPARSE_BUFFER { BOOLEAN SetSparse = FALSE }: holes are allocated
-                        int returned = 0;
-                        if (!NativeMethods.DeviceIoControl(handle, NativeMethods.FSCTL_SET_SPARSE, ref setSparse, 1, IntPtr.Zero, 0, ref returned, IntPtr.Zero)) { throw new Win32Exception(); }
-                    }
-                }
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+                MakePlain(handle);
             }
             var problem = GetProblem(path);
             if (problem != null) { throw new IOException("Windows could not make the file usable as a virtual disk: " + problem + "."); }
         }
 
+
+        // A newly created backup must be normalized on its own handle. DecryptFile requires
+        // exclusive access by path, which would mean relinquishing the new file first.
+        internal static void MakePlain(SafeFileHandle handle) {
+            var attributes = File.GetAttributes(handle);
+            if ((attributes & FileAttributes.Encrypted) != 0) {
+                throw new IOException("The file inherited Windows EFS encryption. Choose a folder without EFS encryption.");
+            }
+            if ((attributes & FileAttributes.Compressed) != 0) {
+                ushort none = 0;
+                int returned = 0;
+                if (!NativeMethods.DeviceIoControl(handle, NativeMethods.FSCTL_SET_COMPRESSION, ref none, sizeof(ushort), IntPtr.Zero, 0, ref returned, IntPtr.Zero)) { throw new Win32Exception(); }
+            }
+            if ((attributes & FileAttributes.SparseFile) != 0) {
+                byte setSparse = 0;
+                int returned = 0;
+                if (!NativeMethods.DeviceIoControl(handle, NativeMethods.FSCTL_SET_SPARSE, ref setSparse, 1, IntPtr.Zero, 0, ref returned, IntPtr.Zero)) { throw new Win32Exception(); }
+            }
+            if ((File.GetAttributes(handle) & Blocking) != 0) { throw new IOException("Windows could not store this file as a plain virtual disk."); }
+        }
 
         private static class NativeMethods {
             public const uint FSCTL_SET_COMPRESSION = 0x0009C040;

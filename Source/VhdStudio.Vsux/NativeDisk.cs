@@ -53,6 +53,14 @@ internal static class NativeDisk {
 
     public static bool IsAttached(string path) => GetAttachedPath(path) != null;
 
+    /// <summary>Replays an explicitly backed-up image's log through Windows, without attaching it.</summary>
+    public static void ReplayLog(string path) {
+        RequireElevation();
+        EnsurePhysicalBackingVolume(path);
+        using var disk = OpenVirtual(path, 0x003f0000u, writable: true);
+        if (GetAttachedPath(disk) != null) { throw new IOException("The image is attached. Safely detach it before recovery."); }
+    }
+
     // Only the Windows VHDX provider writes user metadata. The caller verifies
     // the password and holds a file-identity guard before opening this handle.
     public static void SetPasswordMetadata(string path, byte[] record) {
@@ -82,7 +90,7 @@ internal static class NativeDisk {
     }
 
     /// <summary>Reject remote storage and images hosted inside another mounted VHD.</summary>
-    public static void EnsurePhysicalBackingVolume(string path) {
+    public static IReadOnlyList<uint> EnsurePhysicalBackingVolume(string path, bool includeExtents = false) {
         var fullPath = Path.GetFullPath(path);
         if (fullPath.StartsWith(@"\\", StringComparison.Ordinal)) {
             throw new NotSupportedException("VSUX requires a local physical backing volume.");
@@ -95,18 +103,23 @@ internal static class NativeDisk {
         if (DependencyCount(volume, 1) != 0) { // HOST_VOLUMES: parents of this volume
             throw new NotSupportedException("Images stored inside another mounted virtual disk are outside the supported VSUX safety limits.");
         }
+        // The dependency check is mandatory. Disk numbers are only advisory for copy placement.
+        if (!includeExtents) { return []; }
+        try { return GetExtentDisks(volume, null); }
+        catch (Exception error) when (error is Win32Exception or IOException) { return []; }
     }
 
     /// <summary>
     /// Holds every filesystem volume exclusively, flushes writable volumes, then
     /// dismounts and detaches. Any uncertain or failed operation aborts; no force.
     /// </summary>
-    public static void Detach(string path) {
+    /// <returns>True only if this call detached a mounted image and verified the result.</returns>
+    public static bool Detach(string path) {
         RequireElevation();
         EnsurePhysicalBackingVolume(path);
         using var disk = OpenVirtual(path, GetInfo | DetachAccess, writable: false);
         var physicalPath = GetAttachedPath(disk);
-        if (physicalPath == null) { return; }
+        if (physicalPath == null) { return false; }
         var diskNumber = ParsePhysicalDiskNumber(physicalPath);
         using var physical = OpenDevice(physicalPath, 0);
         var writable = IsWritable(physical);
@@ -116,14 +129,25 @@ internal static class NativeDisk {
             foreach (var volumeName in volumeNames) {
                 var volume = OpenDevice(volumeName.TrimEnd('\\'), Read | (writable ? Write : 0));
                 locked.Add(volume);
+                // The probe handle closed during enumeration. Confirm the actual handle we
+                // are about to lock is still backed solely by the selected virtual disk.
+                var extents = GetExtentDisks(volume, diskNumber);
+                if (extents.Count != 1 || extents[0] != diskNumber) {
+                    throw new IOException("The virtual disk volume changed before locking it. Keep the drive connected and try again.");
+                }
                 // FSCTL_LOCK_VOLUME success proves that no files remain open,
                 // including backing files of nested mounted virtual disks.
                 // Keep every lock until DetachVirtualDisk finishes. Windows
                 // rejects descendant dependency queries on physical handles.
                 LockForDetach(volume, volumeName);
-                if (writable) {
-                    Check(Native.FlushFileBuffers(volume), $"Flush {volumeName}");
+            }
+            if (writable) {
+                for (var i = 0; i < locked.Count; i++) {
+                    Check(Native.FlushFileBuffers(locked[i]), $"Flush {volumeNames[i]}");
                 }
+            }
+            if (!string.Equals(GetAttachedPath(disk), physicalPath, StringComparison.OrdinalIgnoreCase) || writable != IsWritable(physical)) {
+                throw new IOException("The virtual disk attachment changed. Keep the drive connected and check its status.");
             }
             foreach (var volume in locked) {
                 Check(Native.DeviceIoControl(volume, DismountVolume, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero), "Dismount the locked volume");
@@ -135,6 +159,7 @@ internal static class NativeDisk {
         if (GetAttachedPath(disk) != null) {
             throw new IOException("Windows still reports the disk attached; its signature must not be changed.");
         }
+        return true;
     }
 
     /// <summary>Call only after the caller validates a clean, standalone VHDX.</summary>
@@ -252,7 +277,7 @@ internal static class NativeDisk {
         try {
             while (true) {
                 using (var volume = OpenDevice(name.ToString().TrimEnd('\\'), 0)) {
-                    var extentDisks = GetExtentDisks(volume);
+                    var extentDisks = GetExtentDisks(volume, diskNumber);
                     if (extentDisks.Contains(diskNumber)) {
                         if (extentDisks.Count != 1) { throw new NotSupportedException("Spanned or multi-extent volumes are outside the supported VSUX safety limits."); }
                         volumes.Add(name.ToString());
@@ -268,17 +293,22 @@ internal static class NativeDisk {
         return volumes;
     }
 
-    private static List<uint> GetExtentDisks(SafeFileHandle volume) {
+    private static List<uint> GetExtentDisks(SafeFileHandle volume, uint? diskNumber) {
         var buffer = new byte[65536];
         if (!Native.DeviceIoControlBytes(volume, VolumeExtents, IntPtr.Zero, 0, buffer, buffer.Length, out var returned, IntPtr.Zero)) {
             var error = Marshal.GetLastWin32Error();
-            // Optical and empty removable-media volumes have no disk extents.
-            if (error is 1 or 21 or 50) { return []; }
+            // Optical and empty removable-media volumes can lack extents. Do not silently
+            // skip a volume on our disk if its extents are temporarily unavailable.
+            if (diskNumber.HasValue && error is 1 or 21 or 50) {
+                const uint getDeviceNumber = 0x002d1080;
+                if (Native.DeviceIoControlBytes(volume, getDeviceNumber, IntPtr.Zero, 0, buffer, 12, out var bytes, IntPtr.Zero)
+                    && bytes == 12 && (BitConverter.ToUInt32(buffer, 0) != 7 || BitConverter.ToUInt32(buffer, 4) != diskNumber)) { return []; }
+            }
             throw new Win32Exception(error, "Read volume disk extents");
         }
         if (returned < 8) { throw new IOException("Windows returned incomplete volume extents."); }
         var count = BitConverter.ToUInt32(buffer, 0);
-        if (count > (returned - 8) / 24) { throw new IOException("Windows returned truncated volume extents."); }
+        if (count == 0 || count > (returned - 8) / 24) { throw new IOException("Windows returned missing or truncated volume extents."); }
         var disks = new List<uint>();
         for (var i = 0; i < count; i++) { disks.Add(BitConverter.ToUInt32(buffer, 8 + i * 24)); }
         return disks;

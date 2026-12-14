@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
+using System.Text.Json;
 
 namespace VhdAttach {
     internal static class PipeClient {
@@ -49,31 +50,35 @@ namespace VhdAttach {
             return Send("DetachDrive", data, 60000);
         }
 
-        public static PipeResponse WriteContextMenuVhdSettings(bool open, bool attach, bool attachReadOnly, bool detach, bool detachDrive, bool maintain, VhdAttachCommon.ExplorerDefaultAction defaultAction) {
+        // A previous service must reject the new request instead of silently ignoring the checks.
+        public static PipeResponse SafeDetach(string path, VhdAttachCommon.PathGuard.FileIdentity identity) =>
+            Send("SafeDetach", new Dictionary<string, string> {
+                ["Path"] = PathHelper.ToServicePath(path), ["FileIdentity"] = identity.Token,
+            }, 60000);
+
+        public static PipeResponse WriteExplorerSettings(ExplorerSettings changes) {
             var data = new Dictionary<string, string>();
-            data.Add("Open", open.ToString(CultureInfo.InvariantCulture));
-            data.Add("Attach", attach.ToString(CultureInfo.InvariantCulture));
-            data.Add("AttachReadOnly", attachReadOnly.ToString(CultureInfo.InvariantCulture));
-            data.Add("Detach", detach.ToString(CultureInfo.InvariantCulture));
-            data.Add("DetachDrive", detachDrive.ToString(CultureInfo.InvariantCulture));
-            data.Add("Maintain", maintain.ToString(CultureInfo.InvariantCulture));
-            data.Add("DefaultAction", defaultAction.ToString());
-            return Send("WriteContextMenuVhdSettings", data);
+            if (changes.Repair) { return Send("RepairExplorer", data); }
+            if (changes.Vhd != null) { data.Add("Vhd", JsonSerializer.Serialize(changes.Vhd)); }
+            if (changes.Iso != null) { data.Add("Iso", JsonSerializer.Serialize(changes.Iso)); }
+            return Send("WriteExplorerSettings", data);
         }
 
-        public static PipeResponse WriteContextMenuIsoSettings(bool open, bool attachReadOnly, bool detach, VhdAttachCommon.ExplorerDefaultAction defaultAction) {
-            var data = new Dictionary<string, string>();
-            data.Add("Open", open.ToString(CultureInfo.InvariantCulture));
-            data.Add("AttachReadOnly", attachReadOnly.ToString(CultureInfo.InvariantCulture));
-            data.Add("Detach", detach.ToString(CultureInfo.InvariantCulture));
-            data.Add("DefaultAction", defaultAction.ToString());
-            return Send("WriteContextMenuIsoSettings", data);
-        }
+        public static PipeResponse ValidateAutoAttachSettings(string[] files) =>
+            SendAutoAttachSettings(files, validateOnly: true, Send);
 
-        public static PipeResponse WriteAutoAttachSettings(string[] autoAttachList) {
-            var data = new Dictionary<string, string>();
-            data.Add("AutoAttachList", string.Join("|", autoAttachList));
-            return Send("WriteAutoAttachSettings", data);
+        public static PipeResponse WriteAutoAttachSettings(string[] files) =>
+            SendAutoAttachSettings(files, validateOnly: false, Send);
+
+        internal static PipeResponse SendAutoAttachSettings(string[] files, bool validateOnly,
+            System.Func<string, Dictionary<string, string>, int, PipeResponse> send) {
+            // An older service would silently discard image IDs and consent. Never retry a legacy command.
+            var operation = validateOnly ? "ValidateAutoAttachSettingsV2" : "WriteAutoAttachSettingsV2";
+            var response = send(operation, new Dictionary<string, string> { ["AutoAttachList"] = string.Join("|", files) }, 30000);
+            if (response.IsError && (response.Message == "Unknown command." || response.ErrorCode == "UnknownCommand")) {
+                return new PipeResponse(true, "The installed service cannot verify startup images. Update the VHD Studio service before saving auto-mount changes.", "UnsupportedService");
+            }
+            return response;
         }
 
         public static PipeResponse ChangeDriveLetter(string volumeName, string newDriveLetter) {
@@ -81,11 +86,6 @@ namespace VhdAttach {
             data.Add("VolumeName", volumeName);
             data.Add("NewDriveLetter", newDriveLetter);
             return Send("ChangeDriveLetter", data);
-        }
-
-        public static PipeResponse RegisterExtensionVhd() {
-            var data = new Dictionary<string, string>();
-            return Send("RegisterExtensionVhd", data);
         }
 
         private static Medo.IO.NamedPipe Pipe = new Medo.IO.NamedPipe(VhdAttachCommon.Branding.PipeName);

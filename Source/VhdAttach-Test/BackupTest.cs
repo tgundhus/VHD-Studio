@@ -34,7 +34,7 @@ namespace VhdAttachTest {
 
         private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 
-        [DataTestMethod()]
+        [TestMethod]
         [DataRow(0L)]                              //empty file
         [DataRow(1L)]                              //smaller than a sector
         [DataRow(4096L)]                           //exactly one sector
@@ -79,6 +79,53 @@ namespace VhdAttachTest {
                 Assert.ThrowsExactly<IOException>(() => VirtualDiskBackup.Create(source, backup, null, CancellationToken.None));
             }
             Assert.IsFalse(File.Exists(backup));
+        }
+
+        [TestMethod]
+        public void SubstitutedOutput_CannotPassVerificationOrBeRemovedByCleanup() {
+            var backup = Path.Combine(this.Folder, "partial.bin");
+            var moved = Path.Combine(this.Folder, "moved.bin");
+            File.WriteAllText(backup, "same content");
+            using var owner = File.OpenHandle(backup, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            File.Move(backup, moved);
+            File.WriteAllText(backup, "same content");
+            using (var replacement = File.OpenHandle(backup, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                Assert.ThrowsExactly<IOException>(() => VirtualDiskBackup.RequireSameOutput(owner, replacement));
+            }
+            var error = Assert.ThrowsExactly<IOException>(() => VirtualDiskBackup.RemovePartialOutput(backup, owner));
+            StringAssert.Contains(error.Message, "replaced");
+            Assert.AreEqual("same content", File.ReadAllText(backup));
+            Assert.AreEqual("same content", File.ReadAllText(moved));
+        }
+
+        [TestMethod]
+        public void VerifiedCallback_HoldsSourceAndDestinationAgainstChanges() {
+            var source = NewFile(4096);
+            var backup = Path.Combine(this.Folder, "verified.bin");
+            var invoked = false;
+            VirtualDiskBackup.Create(source, backup, null, CancellationToken.None, () => {
+                invoked = true;
+                foreach (var path in new[] { source, backup }) {
+                    Assert.ThrowsExactly<IOException>(() => {
+                        using var writer = File.OpenHandle(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                    });
+                    Assert.ThrowsExactly<IOException>(() => File.Move(path, path + ".moved"));
+                }
+            });
+            Assert.IsTrue(invoked);
+            Assert.AreEqual(Hash(source), Hash(backup));
+        }
+
+        [TestMethod]
+        public void CancelledDuringVerification_RemovesOnlyThePartialCopy() {
+            var source = NewFile(4096);
+            var backup = Path.Combine(this.Folder, "partial.bin");
+            var hash = Hash(source);
+            using var cancellation = new CancellationTokenSource();
+            var progress = new SyncProgress(p => { if (p.Current > p.Total / 2) { cancellation.Cancel(); } });
+            Assert.ThrowsExactly<OperationCanceledException>(() => VirtualDiskBackup.Create(source, backup, progress, cancellation.Token));
+            Assert.IsFalse(File.Exists(backup));
+            Assert.AreEqual(hash, Hash(source));
         }
 
         private sealed class SyncProgress : IProgress<VirtualDiskProgress> {

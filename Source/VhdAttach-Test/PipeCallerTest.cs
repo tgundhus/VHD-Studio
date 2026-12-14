@@ -60,6 +60,27 @@ namespace VhdAttachTest {
             }
         }
 
+        [TestMethod]
+        public void ExplorerWritesRequireElevatedPipeCallerBeforeRegistryAccess() {
+            NamedPipeServerStream server = null;
+            NamedPipeClientStream client = null;
+            try {
+                using var caller = Connect(TokenImpersonationLevel.Impersonation, out server, out client);
+                using var identity = WindowsIdentity.GetCurrent();
+                bool elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+                foreach (var operation in new[] { "WriteExplorerSettings", "RepairExplorer", "WriteContextMenuVhdSettings", "WriteContextMenuIsoSettings", "RegisterExtensionVhd", "RegisterExtensionIso" }) {
+                    if (elevated) { caller.AuthorizeExplorerChange(operation); }
+                    else { Assert.ThrowsExactly<UnauthorizedAccessException>(() => caller.AuthorizeExplorerChange(operation)); }
+                }
+                caller.AuthorizeExplorerChange("Attach");
+                caller.AuthorizeExplorerChange("WriteAutoAttachSettings");
+                caller.AuthorizeExplorerChange("ValidateAutoAttachSettings");
+            } finally {
+                server?.Dispose();
+                client?.Dispose();
+            }
+        }
+
         [TestMethod()]
         public void Test_PipeCaller_RejectsIdentificationOnlyClient() { //review finding C1
             NamedPipeServerStream server = null; NamedPipeClientStream client = null;

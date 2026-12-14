@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <Compile Include="..\VhdAttach\NewDiskCreation.cs" Link="Shared\NewDiskCreation.cs" />
+    <Compile Include="..\VhdAttach\ResumableBackup.cs" Link="Shared\ResumableBackup.cs" />
+    <Compile Include="..\VhdAttach\BackupCheckpoints.cs" Link="Shared\BackupCheckpoints.cs" />
     <Compile Include="..\VhdAttach\Storage\StorageManager.cs" Link="Shared\StorageManager.cs" />
   </ItemGroup>
 

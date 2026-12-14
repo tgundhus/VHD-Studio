@@ -1,77 +1,93 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Windows.Forms;
 using VhdAttachCommon;
 
 namespace VhdAttach {
     internal class ListViewVhdItem : ListViewItem {
+        private readonly FileWithOptions Options;
+        private readonly string DisplayedIdentity;
 
-        public ListViewVhdItem(FileWithOptions fwo) {
-            this.FileName = fwo.FileName;
-            this.IsReadOnly = fwo.ReadOnly;
-            this.HasNoDriveLetter = fwo.NoDriveLetter;
-
+        public ListViewVhdItem(FileWithOptions fwo, bool isNew = false) {
+            // Keep edits local to Options until OK. A saved entry cannot carry consent.
+            Options = new FileWithOptions(fwo.ToString()) { ConfirmIdentity = false };
+            Text = FileName;
+            ToolTipText = FileName;
             try {
-                var file = new FileInfo(this.FileName);
-                base.Text = file.Name;
-
-                try {
-                    if (file.Exists) {
-                        if (file.IsReadOnly) {
-                            this.ToolTipText = "File is read-only." + Environment.NewLine + this.FileName;
-                            this.ImageIndex = 1;
-                        } else {
-                            this.ToolTipText = this.FileName;
-                            this.ImageIndex = (this.IsReadOnly) ? 4 : 0;
-                        }
-                    } else {
-                        this.ToolTipText = "File not found." + Environment.NewLine + this.FileName;
-                        this.ImageIndex = 2;
-                    }
-                } catch (Exception ex) {
-                    this.ToolTipText = ex.Message + Environment.NewLine + this.FileName;
-                    this.ImageIndex = 3;
+                var file = new FileInfo(FileName);
+                Text = file.Name;
+                ImageIndex = IsReadOnly ? 4 : 0;
+                if (Options.IsNetworkPath) {
+                    SubItems.Add("Network path");
+                    return;
                 }
-            } catch (ArgumentException) {
-                var segments = this.FileName.Split(new char[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
-                if (segments.Length > 0) {
-                    base.Text = segments[segments.Length - 1];
+                if (!file.Exists) {
+                    ImageIndex = 2;
+                    ShowProblem("Unavailable", "Check the drive and file permissions, then reopen Options.");
+                    return;
+                }
+                if (file.IsReadOnly) {
+                    ToolTipText = "File is read-only.\n" + FileName;
+                    ImageIndex = 1;
+                }
+                DisplayedIdentity = isNew ? Options.AutoAttachIdentity : Options.ReadAutoAttachIdentity();
+                if (Options.NeedsIdentityConfirmation) {
+                    ShowProblem("Paused · Confirm image", "This entry predates image verification. Confirm the image before auto-mounting it.");
+                } else if (CanConfirmIdentity) {
+                    ShowProblem("Paused · Image changed", "The file or disk ID has changed. Check the drive before confirming a replacement.");
                 } else {
-                    base.Text = this.FileName;
+                    SubItems.Add(isNew ? "New · Save with OK" : "Image ID matches");
                 }
-                this.ToolTipText = "Cannot parse file name \"" + this.FileName + "\"";
-                this.ImageIndex = 3;
+            } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
+                ImageIndex = 3;
+                ShowProblem("Cannot verify", ex.Message);
             }
-
         }
 
+        private void ShowProblem(string status, string reason) {
+            ForeColor = Ui.Danger;
+            SubItems.Add(status);
+            ToolTipText = reason + "\n" + ToolTipText;
+        }
 
-        public string FileName { get; private set; }
+        public string FileName => Options.FileName;
+        internal bool IsIso => FileName.EndsWith(".iso", StringComparison.OrdinalIgnoreCase);
 
-        private bool _isReadOnly;
         public bool IsReadOnly {
-            get { return this._isReadOnly; }
+            get { return Options.ReadOnly; }
             set {
-                this._isReadOnly = value;
-                if ((this.ImageIndex == 0) || (this.ImageIndex == 4)) {
-                    this.ImageIndex = (value) ? 4 : 0;
+                Options.ReadOnly = value;
+                if (ImageIndex == 0 || ImageIndex == 4) {
+                    ImageIndex = value ? 4 : 0;
                 }
             }
         }
 
-        public bool HasNoDriveLetter { get; private set; }
+        internal bool CanConfirmIdentity => DisplayedIdentity != null && DisplayedIdentity != Options.AutoAttachIdentity;
 
-
-        public string GetSettingFileName() {
-            var fwo = new FileWithOptions(this.FileName);
-            fwo.ReadOnly = this.IsReadOnly;
-            fwo.NoDriveLetter = this.HasNoDriveLetter;
-            return fwo.ToString();
+        internal void ConfirmImage(Func<string, bool> confirm) {
+            if (!CanConfirmIdentity) { return; }
+            var reason = Options.NeedsIdentityConfirmation
+                ? "This entry has no saved image ID."
+                : "The file or disk ID differs from the saved image. Confirming will replace the previous image ID.";
+            var mode = IsReadOnly || IsIso ? "read-only" : "read/write";
+            var previous = Options.NeedsIdentityConfirmation ? "" : $"Saved image ID\n{Options.AutoAttachIdentity}\n\n";
+            if (!confirm($"{reason}\n\n{FileName}\n\n{previous}Current image ID\n{DisplayedIdentity}\n\n"
+                + $"Check that this is the intended drive and image. Allow Windows to auto-mount it {mode} at startup when you save with OK?")) { return; }
+            // The service compares the same token again on save, including after any elevation prompt.
+            if (Options.ReadAutoAttachIdentity() != DisplayedIdentity) {
+                throw new IOException("The image changed during confirmation. Reopen Options and check the drive.");
+            }
+            Options.AutoAttachIdentity = DisplayedIdentity;
+            Options.ConfirmIdentity = true;
+            if (IsIso) { IsReadOnly = true; }
+            SubItems[1].Text = "Confirmed · Save with OK";
+            ForeColor = System.Drawing.SystemColors.WindowText;
+            ToolTipText = FileName;
         }
 
+        public string GetSettingFileName() => Options.ToString();
 
-        public override string ToString() {
-            return this.GetSettingFileName();
-        }
+        public override string ToString() => GetSettingFileName();
     }
 }

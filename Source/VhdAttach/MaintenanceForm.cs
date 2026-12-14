@@ -24,6 +24,8 @@ namespace VhdAttach {
 
         private readonly string FileName;
         private VirtualDiskDetails Details;
+        private bool HasPendingLog;
+        private bool StrictMode;
         private readonly ListBox TaskList;
         private readonly Panel Page;
         private readonly ProgressBar Progress;
@@ -75,8 +77,9 @@ namespace VhdAttach {
             this.Activated += (s, e) => { //the disk may have been attached, detached or changed in another window meanwhile
                 if (this.IsBusy || (this.TaskList.SelectedItem == null)) { return; }
                 var before = this.Details;
+                var wasPending = this.HasPendingLog;
                 this.ReloadDetails();
-                if (!SameState(before, this.Details)) { this.ShowTask(this.TaskList.SelectedItem as string); }
+                if (wasPending != this.HasPendingLog || this.StrictMode != StrictSafety.Enabled || !SameState(before, this.Details)) { this.ShowTask(this.TaskList.SelectedItem as string); }
             };
             this.FormClosing += (s, e) => {
                 if (this.IsBusy) {
@@ -90,15 +93,19 @@ namespace VhdAttach {
         #region Pages
 
         private void ShowTask(string task) {
+            this.StrictMode = StrictSafety.Enabled;
             this.Page.SuspendLayout();
             this.Page.Controls.Clear();
             var flow = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, MaximumSize = new Size(this.Font.Height * 38, 0) };
             this.Page.Controls.Add(flow);
 
-            if (this.Details == null) {
+            if (this.HasPendingLog && task != "Repair") {
+                this.AddParagraph(flow, "This VHDX has a pending log. Use Repair → Replay log before other operations.", Ui.Danger);
+                this.Page.ResumeLayout();
+                return;
+            }
+            if (this.Details == null && !this.HasPendingLog) {
                 this.AddParagraph(flow, "Virtual disk details could not be read. The file may be in use, damaged, or not a virtual disk.", Ui.Danger);
-            } else if (this.Details.NeedsLogReplay && (task != "Repair")) {
-                this.AddParagraph(flow, "⚠ This VHDX was not closed cleanly (pending log). Run Repair → Replay log before other operations.", Ui.Danger);
             }
 
             switch (task) {
@@ -224,10 +231,8 @@ namespace VhdAttach {
                 this.RunOperation(new Operation {
                     Title = "Compact", Verb = "Compacting", Cancellable = true, BackupOf = this.FileName, Backup = backup,
                     Summary = "Unused blocks inside the disk will be released and the file will shrink. Data inside the disk is not changed." + (shutdownWsl ? " WSL (and Docker Desktop) will be shut down first." : ""),
-                    Action = (progress, token) => {
-                        if (shutdownWsl) { ShutdownWsl(); }
-                        VirtualDiskImage.Compact(this.FileName, fsAware, progress, token);
-                    },
+                    ShutdownWslFirst = shutdownWsl,
+                    Action = (selection, progress, token) => VirtualDiskImage.Compact(this.FileName, fsAware, progress, token, selection),
                     OnSuccess = () => {
                         var after = new FileInfo(this.FileName).Length;
                         return (before.HasValue) ? string.Format(CultureInfo.CurrentCulture, "Compacted from {0} to {1} (saved {2}).", Ui.FormatSize(before.Value), Ui.FormatSize(after), Ui.FormatSize(Math.Max(0, before.Value - after))) : "Compact completed.";
@@ -252,10 +257,12 @@ namespace VhdAttach {
                     var found = extendable.Value;
                     this.AddParagraph(flow, string.Format(CultureInfo.CurrentCulture, "⚠ {0} at the end of this disk is not used by any partition. {1} is {2}.", Ui.FormatSize(found.Gain), found.Partition.DisplayName, Ui.FormatSize(found.Partition.Size)), Ui.Danger);
                     var extendNow = this.AddButton(flow, "Extend " + found.Partition.DisplayName + " by " + Ui.FormatSize(found.Gain), Ui.Glyph.Resize);
+                    extendNow.Enabled = !this.StrictMode;
+                    if (this.StrictMode) { this.AddParagraph(flow, "Strict data safety blocks online extension because an attached image cannot be backed up here.", Ui.Muted); }
                     extendNow.Click += (s, e) => this.RunOperation(new Operation {
                         Title = "Extend partition", Verb = "Extending", Cancellable = false,
                         Summary = found.Partition.DisplayName + " will grow by " + Ui.FormatSize(found.Gain) + " into the unused space at the end of the disk. Its data stays where it is, and it can stay in use.",
-                        Action = (p, t) => extendResult = Storage.PartitionExtender.ExtendOnline(Storage.StorageManager.Revalidate(found.Disk)),
+                        Action = (_, p, t) => extendResult = Storage.PartitionExtender.ExtendOnline(Storage.StorageManager.Revalidate(found.Disk)),
                         OnSuccess = () => extendResult,
                     });
                 }
@@ -285,13 +292,13 @@ namespace VhdAttach {
                 var result = "";
                 this.RunOperation(new Operation {
                     Title = "Resize", Verb = "Resizing", Cancellable = false, BackupOf = this.FileName, Backup = backup, Summary = summary,
-                    Action = (progress, token) => {
-                        VirtualDiskImage.Resize(this.FileName, size, progress);
+                    Action = (selection, progress, token) => {
+                        VirtualDiskImage.Resize(this.FileName, size, progress, selection);
                         if (extendAfter) {
                             try {
                                 result = Storage.PartitionExtender.ExtendLastPartition(this.FileName);
-                            } catch (Exception ex) when (!(ex is OutOfMemoryException)) { //the resize itself succeeded; report, do not fail it
-                                result = "The partition could not be extended automatically (" + ex.Message + "). Extend it in Disk Manager.";
+                            } catch (Exception ex) when (ex is not (OutOfMemoryException or Storage.PartitionExtender.DetachFailureException)) {
+                                result = "Automatic partition extension did not finish. " + ex.Message;
                             }
                         }
                     },
@@ -335,9 +342,9 @@ namespace VhdAttach {
                 var sectorSize = 0; //always the source's sector size
                 var isFixed = fixedSize.Checked;
                 this.RunOperation(new Operation {
-                    Title = "Convert", Verb = "Converting", Cancellable = true,
+                    Title = "Convert", Verb = "Converting", Cancellable = true, CreatesNewImage = true,
                     Summary = "A new " + (isFixed ? "fixed-size" : "dynamic") + " disk will be created at " + destination + ". The original file is only read, never changed.",
-                    Action = (progress, token) => VirtualDiskImage.Convert(this.FileName, destination, isFixed, sectorSize, progress, token),
+                    Action = (_, progress, token) => VirtualDiskImage.Convert(this.FileName, destination, isFixed, sectorSize, progress, token),
                     OnSuccess = () => "Created and verified " + destination + ".",
                 });
             };
@@ -359,9 +366,9 @@ namespace VhdAttach {
                 if (File.Exists(child)) { Medo.MessageBox.ShowWarning(this, "Child file already exists."); return; }
                 var protectParent = protect.Checked;
                 this.RunOperation(new Operation {
-                    Title = "Create differencing disk", Verb = "Creating", Cancellable = false,
+                    Title = "Create differencing disk", Verb = "Creating", Cancellable = false, CreatesNewImage = true,
                     Summary = "A new child disk will be created at " + child + "." + (protectParent ? " The parent file will be marked read-only." : " Warning: any later change to the parent will corrupt the child."),
-                    Action = (progress, token) => VirtualDiskImage.CreateDifferencing(this.FileName, child, protectParent),
+                    Action = (_, progress, token) => VirtualDiskImage.CreateDifferencing(this.FileName, child, protectParent),
                     OnSuccess = () => {
                         if (attach.Checked) { Process.Start(new ProcessStartInfo(Environment.ProcessPath, Ui.Quote(child)) { UseShellExecute = false }); }
                         return "Created " + child + ".";
@@ -392,17 +399,10 @@ namespace VhdAttach {
                 this.RunOperation(new Operation {
                     Title = "Merge", Verb = "Merging", Cancellable = false, BackupOf = parentFile, Backup = backup, TypedConfirmation = "Merge",
                     Summary = "All changes in this child disk will be written permanently into the parent " + parentFile + "." + ((siblings.Count > 0) ? " These disks based on the same parent will stop working: " + string.Join(", ", siblings) + "." : " Any other differencing disks based on the same parent will stop working."),
-                    Action = (progress, token) => VirtualDiskImage.MergeIntoParent(this.FileName, progress),
-                    OnSuccess = () => {
-                        if (!delete) { return "Merged into parent. The child disk is no longer needed."; }
-                        try {
-                            RecycleFile(this.FileName);
-                            AuditLog.Succeeded("Recycle merged child", this.FileName);
-                            return "Merged. The child disk was moved to the Recycle Bin.";
-                        } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is OperationCanceledException) {
-                            return "Merged into parent. The child file was kept: " + ex.Message;
-                        }
-                    },
+                    Parent = parentFile,
+                    Action = (selection, progress, token) => VirtualDiskImage.MergeIntoParent(this.FileName, progress, selection),
+                    RecycleMergedChild = delete,
+                    OnSuccess = () => "Merged into parent. The child disk is no longer needed.",
                 });
             };
         }
@@ -412,30 +412,40 @@ namespace VhdAttach {
 
             string plainProblem = null;
             try { plainProblem = PlainFile.GetProblem(this.FileName); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            if (plainProblem != null) {
+            if (plainProblem != null && !this.HasPendingLog) {
                 this.AddSubheading(flow, "Make usable as a virtual disk");
                 this.AddParagraph(flow, "Windows cannot use this file as a virtual disk because " + plainProblem + " (usually inherited from a compressed or encrypted folder). This stores the file normally again, like 'compact /u'. The content does not change; large files take a while.", Ui.Danger);
                 var makePlain = this.AddButton(flow, "Make usable", Ui.Glyph.Repair);
+                makePlain.Enabled = !this.StrictMode;
+                if (this.StrictMode) { this.AddParagraph(flow, "Strict data safety blocks changing the original storage attributes here. Create a verified full copy in an unencrypted folder.", Ui.Muted); }
                 makePlain.Click += (s, e) => this.RunOperation(new Operation {
                     Title = "Make usable as a virtual disk", Verb = "Converting storage",
                     Summary = "The file will be stored uncompressed, unencrypted and not sparse. Its content stays exactly the same.",
-                    Action = (p, t) => PlainFile.MakePlain(this.FileName),
+                    Action = (_, p, t) => {
+                        MaintenanceSelection.RequireCleanSession(this.FileName);
+                        PlainFile.MakePlain(this.FileName);
+                    },
                     OnSuccess = () => "The file can now be used as a virtual disk.",
                 });
             }
 
             this.AddSubheading(flow, "Replay log");
             this.AddParagraph(flow, "A VHDX that was not closed cleanly (crash, power loss) keeps a log that must be replayed before Windows will open it, often reported as \"Access denied\". Replaying opens the file read/write once.");
-            if (this.Details != null) { this.AddParagraph(flow, this.Details.NeedsLogReplay ? "Status: log replay is required." : "Status: no pending log.", this.Details.NeedsLogReplay ? Ui.Danger : Ui.Teal); }
+            if (this.HasPendingLog) {
+                this.AddParagraph(flow, "The backup keeps the exact pre-repair bytes, including the pending log. Windows may need to replay that log before the copy can be opened.", Ui.Danger);
+            } else if (this.Details != null) {
+                this.AddParagraph(flow, "No pending log.", Ui.Teal);
+            }
             var replayBackup = this.AddBackupOption(flow, this.FileName);
             var replay = this.AddButton(flow, "Replay log", Ui.Glyph.Repair);
-            replay.Enabled = (this.Details == null) || this.Details.NeedsLogReplay;
+            replay.Enabled = this.HasPendingLog;
             replay.Click += (s, e) => this.RunOperation(new Operation {
                 Title = "Replay log", Verb = "Replaying", BackupOf = this.FileName, Backup = replayBackup,
-                Summary = "Pending writes recorded in the VHDX log will be applied to the file, exactly as Windows does on a normal read/write open.",
-                Action = (p, t) => VirtualDiskImage.ReplayLog(this.FileName),
+                Summary = "Windows will replay pending VHDX metadata updates in the original file. Keep the drive connected.",
+                ReplayLog = true,
                 OnSuccess = () => "Log replayed. The disk can be attached again.",
             });
+            if (this.HasPendingLog) { return; }
 
             this.AddSubheading(flow, "Fix parent path");
             this.AddParagraph(flow, "Re-links a differencing disk whose parent was moved or renamed (like Set-VHD -ParentPath).");
@@ -452,7 +462,8 @@ namespace VhdAttach {
                     this.RunOperation(new Operation {
                         Title = "Fix parent path", Verb = "Updating", BackupOf = this.FileName, Backup = parentBackup,
                         Summary = "This disk will be linked to " + parent + ". Only the parent reference inside this file changes.",
-                        Action = (p, t) => VirtualDiskImage.SetParentPath(this.FileName, parent),
+                        Parent = parent,
+                        Action = (selection, p, t) => VirtualDiskImage.SetParentPath(this.FileName, parent, selection),
                         OnSuccess = () => "Parent set to " + parent + " and the chain verified.",
                     });
                 }
@@ -467,7 +478,7 @@ namespace VhdAttach {
                 this.RunOperation(new Operation {
                     Title = "Reset identifier", Verb = "Updating", BackupOf = this.FileName, Backup = resetBackup, TypedConfirmation = "Reset",
                     Summary = "This disk gets a new unique identifier. Existing differencing disks based on it will no longer open.",
-                    Action = (p, t) => newId = VirtualDiskImage.ResetIdentifier(this.FileName),
+                    Action = (selection, p, t) => newId = VirtualDiskImage.ResetIdentifier(this.FileName, selection),
                     OnSuccess = () => "New identifier: " + newId + ".",
                 });
             };
@@ -485,16 +496,39 @@ namespace VhdAttach {
         /// Everything that changes a disk goes through one path: preconditions, explicit confirmation,
         /// optional verified backup, the operation, and an audit log entry.
         /// </summary>
-        private sealed class Operation {
+        internal sealed class Operation {
             public string Title;
             public string Verb;
             public string Summary;
             public string BackupOf;              //file changed in place; null if nothing existing is modified
             public CheckBox Backup;
+            public string Parent;
+            public bool RecycleMergedChild;
+            public bool ShutdownWslFirst;
+            public bool ReplayLog;
+            public bool CreatesNewImage;
             public bool Cancellable;             //only operations that are safe to interrupt
             public string TypedConfirmation;     //high-impact operations require typing this word
-            public Action<IProgress<VirtualDiskProgress>, CancellationToken> Action;
+            public Action<MaintenanceSelection, IProgress<VirtualDiskProgress>, CancellationToken> Action;
             public Func<string> OnSuccess;
+
+            internal void CheckBackup(bool strict, bool hasBackup) {
+                if (strict && (!this.CreatesNewImage || this.BackupOf != null || this.ReplayLog) && !hasBackup) {
+                    throw new InvalidOperationException("Strict data safety requires a verified full backup before this operation. No image change was started.");
+                }
+            }
+
+            internal void Execute(MaintenanceSelection selection, VirtualDiskBackup.PendingLogReplay replay,
+                                  IProgress<VirtualDiskProgress> progress, CancellationToken token) {
+                // Honor a final Cancel from the backup phase before suppressing cancellation for a native write.
+                token.ThrowIfCancellationRequested();
+                // Policy can change while the dialog is open. Only an actual, still-protected
+                // verified copy counts, never the state of the checkbox.
+                this.CheckBackup(StrictSafety.Enabled, this.ReplayLog ? replay?.HasVerifiedBackup == true : selection?.HasVerifiedBackup == true);
+                if (this.ReplayLog) { replay.Replay(); return; }
+                if (this.BackupOf != null && selection == null) { throw new InvalidOperationException("No image was confirmed for this operation."); }
+                this.Action(selection, progress, this.Cancellable ? token : CancellationToken.None);
+            }
         }
 
         private async void RunOperation(Operation op) {
@@ -506,14 +540,66 @@ namespace VhdAttach {
             }
             if (this.IsBusy) { return; }
 
-            var makeBackup = (op.BackupOf != null) && (op.Backup?.Checked == true);
+            var strict = StrictSafety.Enabled;
+            var makeBackup = op.BackupOf != null && (strict || op.Backup?.Checked == true);
+            VirtualDiskBackup.PendingLogReplay pending = null;
+            MaintenanceSelection images = null;
+            try {
+                op.CheckBackup(strict, makeBackup);
+                if (op.ReplayLog) {
+                    pending = new VirtualDiskBackup.PendingLogReplay(this.FileName);
+                } else if (op.BackupOf != null) {
+                    images = new MaintenanceSelection(this.FileName, op.Parent, waitForShutdown: op.ShutdownWslFirst);
+                } else if (VhdxHeader.NeedsLogReplay(this.FileName)) {
+                    Medo.MessageBox.ShowWarning(this, "This VHDX now has a pending log. Use Repair → Replay log before other operations.");
+                    return;
+                }
+            } catch (Exception error) {
+                Medo.MessageBox.ShowError(this, "Could not verify the selected image. No changes were made.\n\n" + error.Message);
+                return;
+            }
+            using var replay = pending;
+            using var selection = images;
             var backupPath = makeBackup ? VirtualDiskBackup.GetDefaultBackupPath(op.BackupOf) : null;
+            bool resumable = false, resume = false;
+            try {
+                resumable = makeBackup && VirtualDiskBackup.CanResume(op.BackupOf);
+                if (resumable) {
+                    var choice = CopyDestination.Choose(this, backupPath, "Verified maintenance backup",
+                        (strict ? "Strict data safety requires a full backup. " : "") +
+                        "Choose a local drive for the backup of " + op.BackupOf + ". You can pause before the disk change starts.");
+                    if (choice == null) { return; }
+                    backupPath = choice.Path;
+                    resume = choice.Resume;
+                    using var location = PathGuard.Open(Path.GetDirectoryName(backupPath), directory: true, rejectHardLinks: false);
+                    if (new DriveInfo(Path.GetPathRoot(location.FinalPath)).DriveType is not (DriveType.Fixed or DriveType.Removable)) {
+                        throw new IOException("Choose a local backup drive.");
+                    }
+                } else if (makeBackup && strict) {
+                    using var folder = new FolderBrowserDialog {
+                        Description = "Choose a local folder for the full backup", UseDescriptionForTitle = true,
+                    };
+                    if (folder.ShowDialog(this) != DialogResult.OK) { return; }
+                    using var location = PathGuard.Open(folder.SelectedPath, directory: true, rejectHardLinks: false);
+                    backupPath = Path.Combine(location.FinalPath, Path.GetFileName(backupPath));
+                }
+                if (makeBackup && !resume && !VirtualDiskBackup.HasRoomFor(op.BackupOf, backupPath, out var required, out var free)) {
+                    throw new IOException("Choose another folder. The backup needs " + Ui.FormatSize(required) + " and only " + Ui.FormatSize(free) + " is available.");
+                }
+                if (makeBackup && !CopyPreflight.Confirm(this, op.BackupOf, backupPath)) { return; }
+            } catch (Exception error) {
+                Medo.MessageBox.ShowError(this, "Could not confirm the backup destination. No changes were made.\n\n" + error.Message);
+                return;
+            }
             var message = op.Summary + "\n\n";
             if (op.BackupOf != null) {
-                message += makeBackup ? "A verified backup will be created first:\n" + backupPath : "⚠ No backup will be made. If something goes wrong, the original cannot be recovered.";
+                message += !makeBackup ? "⚠ No backup will be made. If something goes wrong, the original cannot be recovered."
+                    : (resume ? "The saved bytes will be checked and the backup resumed and verified first.\n"
+                              : "A verified backup will be created first.\n") + backupPath;
                 message += "\n\n";
+                if (makeBackup && op.ReplayLog) { message += "The backup checksum must match the original. The copy retains the pending log and may require replay before Windows can open it.\n\n"; }
             }
-            if (!op.Cancellable && (op.BackupOf != null)) { message += "This operation cannot be interrupted once started. Do not shut down or put the computer to sleep.\n\n"; }
+            if (!op.Cancellable && (op.BackupOf != null)) { message += "Once the disk change starts, it cannot be interrupted. Do not shut down or put the computer to sleep.\n\n"; }
             message += "Continue?";
             using (var confirm = new Storage.PromptForm(op.Title, message, null, destructive: (op.BackupOf != null) && !makeBackup)) {
                 if (op.TypedConfirmation != null) { confirm.RequireTyping(op.TypedConfirmation); }
@@ -521,7 +607,8 @@ namespace VhdAttach {
             }
 
             this.IsBusy = true;
-            this.Cancellation = new CancellationTokenSource();
+            using var cancellation = new CancellationTokenSource();
+            this.Cancellation = cancellation;
             this.Page.Enabled = false;
             this.TaskList.Enabled = false;
             this.Progress.Visible = true;
@@ -531,51 +618,92 @@ namespace VhdAttach {
             Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.Indeterminate);
             var verb = op.Verb;
             var progress = new Progress<VirtualDiskProgress>(p => {
-                if (p.Total <= 0) { return; }
+                if (p.Total <= 0 || this.Cancellation != cancellation || (p.Phase != null && verb != "Backing up")) { return; }
                 this.Progress.Style = ProgressBarStyle.Continuous;
                 this.Progress.Value = p.Percentage;
-                var label = ((verb == "Backing up") && (p.Current > p.Total / 2)) ? "Verifying backup" : verb; //second half re-reads the copy from disk
+                var label = p.Phase == "Checking saved data" ? p.Phase :
+                    ((verb == "Backing up") && (p.Current > p.Total / 2)) ? "Verifying backup" : verb;
                 this.ProgressText.Text = label + " " + p.Percentage.ToString(CultureInfo.CurrentCulture) + " %";
                 Medo.Windows.Forms.TaskbarProgress.SetPercentage(p.Percentage);
             });
             var token = this.Cancellation.Token;
             var auditTarget = this.FileName;
             var backupDone = false;
+            string receiptWarning = null;
             try {
+                op.CheckBackup(StrictSafety.Enabled, makeBackup); // the policy may have changed during confirmation
+                if (op.ShutdownWslFirst) {
+                    this.ProgressText.Text = "Waiting for WSL to shut down…";
+                    await Task.Run(() => {
+                        ShutdownWsl();
+                        selection.LockImages();
+                    });
+                }
                 if (makeBackup) {
                     verb = "Backing up";
+                    this.CancelTaskButton.Text = resumable ? "Pause backup" : "Cancel";
                     this.ShowCancel(true);
                     this.ProgressText.Text = verb + "…";
                     AuditLog.Started("Backup", op.BackupOf, backupPath);
-                    await Task.Run(() => VirtualDiskBackup.Create(op.BackupOf, backupPath, progress, token));
-                    AuditLog.Succeeded("Backup", op.BackupOf, backupPath);
+                    bool ConfirmTail(string path, long bytes) => CopyDestination.ConfirmTail(this, path, bytes);
+                    void RecordHash(string digest) {
+                        if (!RecoveryCenter.RecordMaintenance(op.BackupOf, backupPath, digest)) {
+                            receiptWarning = "The backup checksum matched, but the local verification receipt could not be saved. Keep this SHA-256 checksum for later comparison.\n\n"
+                                + backupPath + "\n\n" + digest;
+                        }
+                    }
+                    await Task.Run(() => {
+                        if (replay != null) { replay.CreateBackup(backupPath, progress, token, resume, ConfirmTail, RecordHash); }
+                        else { selection.CreateBackup(op.BackupOf, backupPath, progress, token, resume, ConfirmTail, RecordHash); }
+                    });
                     backupDone = true;
+                    if (receiptWarning != null) {
+                        Medo.MessageBox.ShowWarning(this, receiptWarning);
+                        receiptWarning = null;
+                    }
+                    token.ThrowIfCancellationRequested();
                 }
 
                 verb = op.Verb;
+                this.CancelTaskButton.Text = "Cancel";
                 this.ShowCancel(op.Cancellable);
                 this.Progress.Style = ProgressBarStyle.Marquee;
                 this.ProgressText.Text = verb + "…";
                 AuditLog.Started(op.Title, auditTarget, op.Summary);
-                await Task.Run(() => op.Action(progress, op.Cancellable ? token : CancellationToken.None));
+                await Task.Run(() => op.Execute(selection, replay, progress, token));
                 AuditLog.Succeeded(op.Title, auditTarget, backupDone ? "backup: " + backupPath : null);
 
                 Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.NoProgress);
-                this.ProgressText.Text = op.OnSuccess() + (backupDone ? " Backup: " + Path.GetFileName(backupPath) : "");
+                var result = op.RecycleMergedChild ? RecycleMergedChild(this.FileName, selection) : op.OnSuccess();
+                this.ProgressText.Text = result + (backupDone ? " Backup: " + Path.GetFileName(backupPath) : "");
                 this.ProgressText.ForeColor = Ui.Teal;
+                if (backupDone && op.ReplayLog) {
+                    Medo.MessageBox.ShowInformation(this, "Windows replayed the log on the original image. The verified backup still contains the pending log. Keep it until you have checked the disk.\n\n" + backupPath);
+                }
             } catch (OperationCanceledException) {
                 AuditLog.Failed(op.Title, auditTarget, new OperationCanceledException("Cancelled by user."));
                 Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.NoProgress);
-                this.ProgressText.Text = op.Title + " was cancelled. Nothing was changed" + (backupDone ? " except the backup copy." : ".");
+                this.ProgressText.Text = op.Title + " was cancelled.";
+                if (backupDone) {
+                    Medo.MessageBox.ShowInformation(this, this.ProgressText.Text + " Your verified backup was retained."
+                        + (op.ReplayLog ? " The copy still contains the pending log." : "") + "\n\n" + backupPath);
+                } else if (resumable && File.Exists(backupPath + ".partial") && File.Exists(backupPath + ".partial.resume")) {
+                    this.ProgressText.Text = "Backup paused. " + op.Title + " did not start.";
+                    Medo.MessageBox.ShowInformation(this, CopyDestination.PauseMessage(backupPath));
+                }
             } catch (Exception ex) {
                 AuditLog.Failed(op.Title, auditTarget, ex);
                 Medo.Windows.Forms.TaskbarProgress.SetState(Medo.Windows.Forms.TaskbarProgressState.Error);
-                this.ProgressText.Text = op.Title + " failed.";
+                this.ProgressText.Text = ex is Storage.PartitionExtender.DetachFailureException
+                    ? "Disk resized. Safe detach was not confirmed." : op.Title + " failed.";
                 this.ProgressText.ForeColor = Ui.Danger;
-                var text = op.Title + " failed.\n\n" + ex.Message;
+                var text = this.ProgressText.Text + "\n\n" + ex.Message;
+                if (receiptWarning != null) { text += "\n\n" + receiptWarning; }
                 if (backupDone) { text += "\n\nYour verified backup is at:\n" + backupPath + "\n\nKeep it until you have checked the disk."; }
+                if (backupDone && op.ReplayLog) { text += " The backup still contains the pending log."; }
                 Medo.MessageBox.ShowError(this, text);
             } finally {
+                this.Cancellation = null;
                 this.IsBusy = false;
                 this.Progress.Visible = false;
                 this.ShowCancel(false);
@@ -601,8 +729,21 @@ namespace VhdAttach {
         /// </summary>
         private CheckBox AddBackupOption(FlowLayoutPanel flow, string fileToBackUp, string what = null) {
             var check = new CheckBox { AutoSize = true, MaximumSize = new Size(this.Font.Height * 36, 0), Margin = new Padding(0, this.Font.Height / 2, 0, 0) };
+            if (this.StrictMode) {
+                check.Text = "Verified full backup of the " + (what ?? "file") + " required. Choose its destination before confirming.";
+                check.Checked = true;
+                check.Enabled = false;
+                flow.Controls.Add(check);
+                return check;
+            }
             try {
                 var size = new FileInfo(fileToBackUp).Length;
+                if (VirtualDiskBackup.CanResume(fileToBackUp)) {
+                    check.Text = "Create or resume a verified backup of the " + (what ?? "file") + " first (recommended, " + Ui.FormatSize(size) + "). Choose a local destination before confirming.";
+                    check.Checked = true;
+                    flow.Controls.Add(check);
+                    return check;
+                }
                 var hasRoom = VirtualDiskBackup.HasRoomFor(fileToBackUp, fileToBackUp, out _, out var available);
                 check.Text = string.Format(CultureInfo.CurrentCulture, "Create a verified backup of the {0} first (recommended, {1}; {2} free)", what ?? "file", Ui.FormatSize(size), Ui.FormatSize(available));
                 check.Checked = hasRoom;
@@ -619,16 +760,29 @@ namespace VhdAttach {
         /// <summary>
         /// Moves a file to the Recycle Bin. Refuses for locations without a Recycle Bin instead of deleting permanently.
         /// </summary>
-        private static void RecycleFile(string fileName) {
-            var root = Path.GetPathRoot(Path.GetFullPath(fileName));
-            if (root.StartsWith(@"\\", StringComparison.Ordinal) || (new DriveInfo(root).DriveType != DriveType.Fixed)) {
-                throw new IOException("its location has no Recycle Bin. Delete it manually once you have verified the parent.");
+        private static string RecycleMergedChild(string fileName, MaintenanceSelection selection) {
+            try {
+                var root = Path.GetPathRoot(Path.GetFullPath(fileName));
+                if (root.StartsWith(@"\\", StringComparison.Ordinal) || (new DriveInfo(root).DriveType != DriveType.Fixed)) {
+                    throw new IOException("its location has no Recycle Bin. Delete it manually once you have verified the parent.");
+                }
+                selection.ReleaseForRecycle(fileName);
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(fileName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                AuditLog.Succeeded("Recycle merged child", fileName);
+                return "Merged. The child disk was moved to the Recycle Bin.";
+            } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception) {
+                return "Merged into parent. Could not recycle the child. " + ex.Message;
             }
-            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(fileName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
         }
         private void ReloadDetails() {
+            this.HasPendingLog = VhdxHeader.NeedsLogReplay(this.FileName);
+            if (this.HasPendingLog) {
+                this.Details = null;
+                return;
+            }
             try {
                 this.Details = VirtualDiskImage.GetDetails(this.FileName);
+                this.HasPendingLog = this.Details.NeedsLogReplay;
             } catch (Exception ex) {
                 this.Details = null;
                 this.ProgressText.Text = ex.Message;

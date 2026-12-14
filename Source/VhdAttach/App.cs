@@ -6,9 +6,12 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using VhdAttachCommon;
 
 namespace VhdAttach {
     internal static class App {
@@ -27,9 +30,8 @@ namespace VhdAttach {
                 Medo.Application.UnhandledCatch.Attach();
 
                 if (!((Environment.OSVersion.Version.Build < 7000) || (App.IsRunningOnMono))) {
-                    var appId = new FileInfo(Assembly.GetExecutingAssembly().Location).Directory.FullName;
-                    if (appId.Length > 127) { appId = @"VhdStudio\" + appId.Substring(appId.Length - 127 - 20); }
-                    NativeMethods.SetCurrentProcessExplicitAppUserModelID(appId);
+                    var directory = new FileInfo(Assembly.GetExecutingAssembly().Location).Directory.FullName;
+                    NativeMethods.SetCurrentProcessExplicitAppUserModelID(GetAppUserModelId(directory));
                 } else {
                     Medo.MessageBox.ShowError(null, "This program requires Windows 7 or later.");
                     System.Environment.Exit(1);
@@ -37,7 +39,20 @@ namespace VhdAttach {
 
                 Medo.Windows.Forms.TaskbarProgress.DoNotThrowNotImplementedException = true;
 
+                var args = Medo.Application.Args.Current;
+                if (args.ContainsKey(StrictSafetyForm.Switch.TrimStart('/'))) {
+                    Environment.ExitCode = StrictSafetyForm.RunHelper(Environment.GetCommandLineArgs());
+                    return;
+                }
+                if (args.ContainsKey("ConfigureExplorer")) {
+                    Environment.ExitCode = ExplorerSettings.RunHelper(Environment.GetCommandLineArgs());
+                    return;
+                }
                 if (TryRunVsuxOperation()) { return; }
+
+                var explorer = args.ContainsKey("Explorer")
+                    ? ExplorerSettings.ResolveLaunch(Environment.GetCommandLineArgs(), ServiceSettings.DefaultVhdAction, ServiceSettings.DefaultIsoAction)
+                    : ExplorerDefaultAction.Open;
 
 
                 if (Medo.Application.Args.Current.ContainsKey("DiskManager")) {
@@ -46,7 +61,7 @@ namespace VhdAttach {
                     return;
                 }
 
-                if (Medo.Application.Args.Current.ContainsKey("Maintain")) {
+                if (args.ContainsKey("Maintain") || explorer == ExplorerDefaultAction.Maintain) {
                     var maintainFiles = Medo.Application.Args.Current.GetValues("");
                     if (maintainFiles.Length == 0) { System.Environment.Exit(1); }
                     if (VhdStudio.Vsux.VsuxOperations.IsVsuxPath(maintainFiles[0].TrimEnd('\"'))) {
@@ -67,7 +82,7 @@ namespace VhdAttach {
                     return;
                 }
 
-                bool doAttach = Medo.Application.Args.Current.ContainsKey("Attach");
+                bool doAttach = args.ContainsKey("Attach") || explorer is ExplorerDefaultAction.Attach or ExplorerDefaultAction.AttachReadOnly;
                 bool doDetach = Medo.Application.Args.Current.ContainsKey("Detach") && (!doAttach);
                 bool doDetachDrive = Medo.Application.Args.Current.ContainsKey("DetachDrive") && (!doAttach) && (!doDetach);
                 bool doChangeLetter = Medo.Application.Args.Current.ContainsKey("ChangeLetter") && (!doAttach) && (!doDetach) && (!doDetachDrive);
@@ -84,7 +99,7 @@ namespace VhdAttach {
                         System.Environment.Exit(res);
                         return;
                     }
-                   
+
                     var files = new List<FileInfo>();
                     foreach (var iFile in argfiles) {
                         files.Add(new FileInfo(iFile.TrimEnd(new char[] { '\"' })));
@@ -97,7 +112,7 @@ namespace VhdAttach {
 
                     Form appForm = null;
                     if (doAttach) {
-                        appForm = new AttachForm(files, Medo.Application.Args.Current.ContainsKey("readonly"), false);
+                        appForm = new AttachForm(files, args.ContainsKey("readonly") || explorer == ExplorerDefaultAction.AttachReadOnly, false);
                     } else if (doDetach) {
                         appForm = new DetachForm(files);
                     } else if (doDetachDrive) {
@@ -120,9 +135,14 @@ namespace VhdAttach {
             }
         }
 
+        // Preserve existing taskbar groups and keep long paths distinct within the shell's ID limit.
+        internal static string GetAppUserModelId(string directory) => directory.Length <= 127
+            ? directory
+            : "VhdStudio." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(directory)));
+
         private static bool TryRunVsuxOperation() {
             string operation = null;
-            foreach (var name in new[] { "Attach", "Lock", "Protect", "Create", "CreateDisk", "Portable", "Convert", "Backup" }) {
+            foreach (var name in new[] { "Attach", "Lock", "Protect", "Create", "CreateDisk", "Portable", "Convert", "Backup", "Recover", "ReplayLog" }) {
                 if (!Medo.Application.Args.Current.ContainsKey("Vsux" + name)) { continue; }
                 if (operation != null) {
                     Medo.MessageBox.ShowError(null, "Specify only one VSUX operation.");
@@ -133,9 +153,9 @@ namespace VhdAttach {
             }
             if (operation == null) { return false; }
             var files = Medo.Application.Args.Current.GetValues("");
-            var hasDestination = operation == "Protect" || operation == "Convert" || operation == "Backup";
+            var hasDestination = operation == "Protect" || operation == "Convert" || operation == "Backup" || operation == "Recover" || operation == "ReplayLog";
             if (files.Length != (hasDestination ? 2 : 1)) {
-                Medo.MessageBox.ShowError(null, "Specify the source file and, for protection, conversion or export, a new destination path.");
+                Medo.MessageBox.ShowError(null, "Specify the source file and, for protection, conversion, export or recovery, a new destination path.");
                 Environment.ExitCode = 1;
                 return true;
             }
@@ -146,10 +166,28 @@ namespace VhdAttach {
                 Environment.ExitCode = 1;
                 return true;
             }
+            PathGuard.FileIdentity? expected = null;
+            if (Medo.Application.Args.Current.ContainsKey("FileIdentity")) {
+                try {
+                    if (operation != "Lock") { throw new ArgumentException("Invalid removal operation."); }
+                    expected = PathGuard.FileIdentity.Parse(Medo.Application.Args.Current.GetValue("FileIdentity", ""));
+                } catch (ArgumentException ex) {
+                    Medo.MessageBox.ShowError(null, ex.Message);
+                    Environment.ExitCode = 1;
+                    return true;
+                }
+            }
+            var resumeCopy = Medo.Application.Args.Current.ContainsKey("ResumeCopy");
+            var continueVerified = Medo.Application.Args.Current.ContainsKey("ContinueVerified");
+            if ((resumeCopy || continueVerified) && (operation != "Recover" || (resumeCopy && continueVerified))) {
+                Medo.MessageBox.ShowError(null, "Select just one resume mode for VSUX recovery.");
+                Environment.ExitCode = 1;
+                return true;
+            }
             var result = VsuxForm.RunOperation(null, operation, files[0].TrimEnd('\"'),
                 Medo.Application.Args.Current.ContainsKey("readonly"), hasDestination ? files[1].TrimEnd('\"') : null,
-                sizeInBytes, Medo.Application.Args.Current.ContainsKey("fixed"), Medo.Application.Args.Current.ContainsKey("singlepartition"));
-            Environment.ExitCode = result == DialogResult.OK ? 0 : result == DialogResult.Cancel ? 2 : 1;
+                sizeInBytes, Medo.Application.Args.Current.ContainsKey("fixed"), Medo.Application.Args.Current.ContainsKey("singlepartition"), expected, resumeCopy, continueVerified);
+            Environment.ExitCode = result == DialogResult.OK ? 0 : result == DialogResult.Cancel ? 2 : result == DialogResult.Retry ? 3 : 1;
             return true;
         }
 

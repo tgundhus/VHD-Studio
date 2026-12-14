@@ -72,7 +72,7 @@
       "name": "How do I auto-mount a VHD or VHDX at startup?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Open the disk in VHD Studio and turn on auto-mount from the toolbar. The VHD Studio service re-attaches it at every boot, optionally read-only, without a drive letter, or mounted into an empty folder. This also works for Dev Drive VHDX files, which Windows does not re-attach on its own."
+        "text": "Open the disk in VHD Studio and turn on auto-mount from the toolbar. The service can attach it at startup, optionally read-only, without a drive letter, or in an empty folder. This also works for Dev Drive VHDX files. Startup skips a local entry when its saved identity is missing or no longer matches. Check the image at the saved path. If it is the intended image, select the paused entry in Options → Auto-mount at startup, choose Confirm image… and click OK. The service skips disks with pending VHDX logs and records the reason in the audit log. An interrupted session on a tracked external drive also blocks writable auto-mount. Open the image to review recovery."
       }
     },
     {
@@ -80,7 +80,7 @@
       "name": "Why does my VHDX give “Access denied” after a crash?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "A VHDX that was not closed cleanly, for example after a crash or power loss, has a log that has not been replayed, and Windows refuses to attach it. VHD Studio detects the pending log and replays it so the disk attaches normally. A read-only attach never writes to the file; it points you to Repair → Replay log, which makes a backup first."
+        "text": "A crash, power loss or unplugging a mounted disk can leave a pending VHDX log. Open the image and choose Attach to review recovery. By default, you can confirm “Repair original with metadata backup…”. Windows replays the log on the original after VHD Studio verifies a metadata snapshot. The snapshot omits file contents and cannot guarantee undo. Attach retries once, read-only. Strict data safety requires a full backup. Use Maintenance → Repair → Replay log and attach read-only afterwards. To continue a paused local backup, reopen Replay log and choose Resume partial. The backup retains the pending log and may need replay before Windows can open it."
       }
     },
     {
@@ -88,7 +88,7 @@
       "name": "Is VHD Studio the same as VHD Attach?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "VHD Studio is the successor to VHD Attach by Josip Medved, who maintained versions 1.0 to 4.22 from 2009 to 2020. VHD Studio 5 keeps his attach engine and auto-mount service and adds maintenance tools, a Disk Manager and data-safety hardening. Setup removes VHD Attach 4.x automatically and keeps your auto-mount list."
+        "text": "VHD Studio is the successor to VHD Attach by Josip Medved, who maintained versions 1.0 to 4.22 from 2009 to 2020. VHD Studio 5 keeps his attach engine and auto-mount service and adds maintenance tools, a Disk Manager and data-safety hardening. Setup removes VHD Attach 4.x automatically and keeps your auto-mount list. Review older local entries in Options and use Confirm image… before relying on them at startup."
       }
     },
     {
@@ -296,7 +296,7 @@ footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
   <div class="wrap">
     <div>
       <h1>The free VHD and VHDX manager for Windows. No <span style="white-space:nowrap">Hyper-V</span> needed.</h1>
-      <p class="lede">Attach, auto-mount, compact, resize, convert and repair virtual disks on any Windows 10 or 11 edition, including Home. Right-click a VHD, VHDX or ISO in Explorer to attach it, and let VHD Studio re-attach your disks at every startup.</p>
+      <p class="lede">Attach, auto-mount, compact, resize, convert and repair virtual disks on any Windows 10 or 11 edition, including Home. Right-click a VHD, VHDX or ISO in Explorer to attach it, or choose which disks to auto-mount at startup.</p>
       <div class="cta">
         <a class="btn btn-primary" href="https://github.com/tgundhus/VHD-Studio/releases/latest">Download for Windows</a>
         <a class="btn btn-ghost" href="https://github.com/tgundhus/VHD-Studio">Source on GitHub</a>
@@ -318,7 +318,8 @@ footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
     <div class="section-head">
       <h2>What VHD Studio fixes</h2>
       <p>Windows can open a virtual disk, but the jobs around it need the Hyper-V PowerShell module (missing on Windows Home), <code>diskpart</code> scripts or Disk Management. VHD Studio does them in one window.</p>
-      <p>Choose Explorer's default double-click action in Options: open VHD/VHDX in VHD Studio, attach, attach read-only, or open Maintenance. ISO has its own open/read-only attach setting. Open in VHD Studio remains a separate menu command. On Windows 11, these commands are under Show more options. Installer upgrades retain these choices when changing the install directory; uninstall removes VHD Studio-owned defaults. <a href="https://github.com/tgundhus/VHD-Studio/blob/master/docs/product/explorer.md">Explorer settings</a>.</p>
+      <p>In Options, choose whether double-clicking a VHD or VHDX opens VHD Studio, attaches the disk, attaches it read-only, or opens Maintenance. ISO has its own open or read-only attach setting. Open in VHD Studio always opens the main window. On Windows 11, look under Show more options.</p>
+      <p>Explorer changes apply to all users and require administrator approval. Open <b>Options → Explorer diagnostics…</b> to compare the saved action and the command Windows resolves for .vhd, .vhdx and .iso. Refresh checks again without opening an image. <b>Repair Explorer integration</b> restores missing or stale VHD Studio commands for the saved settings. Setup preserves other applications' file associations. Upgrades preserve defaults even when changing the install directory. Uninstall removes VHD Studio-owned defaults. <a href="https://github.com/tgundhus/VHD-Studio/blob/master/docs/product/explorer.md">Explorer settings</a>.</p>
     </div>
     <div class="grid">
       <article class="card">
@@ -327,11 +328,11 @@ footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
       </article>
       <article class="card">
         <h3><span class="n">02</span>Auto-mount VHD and VHDX at startup</h3>
-        <p>Windows forgets attached disks on reboot, Dev Drive VHDX files included. A small Windows service re-attaches them at boot: read-only, without a drive letter, or mounted into an empty folder. Ordinary disks remember their last drive letter and avoid network and subst drives. Users without admin rights can attach ordinary disks they have access to.</p>
+        <p>The service can attach a disk at startup, including a Dev Drive VHDX. Choose read-only, no drive letter or an empty mount folder. The service checks the saved volume and file IDs for local entries, plus the disk ID for VHD and VHDX. Check auto-mount opens a paused entry in Options. Changing read-only mode preserves the folder mount, drive-letter setting and order. It skips pending VHDX logs and records the reason. An interrupted session on a tracked external drive blocks writable auto-mount. Ordinary disks remember their last drive letter and avoid network and subst drives. Users without admin rights can attach ordinary disks they have access to.</p>
       </article>
       <article class="card">
         <h3><span class="n">03</span>Fix “Access denied” after a crash</h3>
-        <p>A VHDX that wasn't closed cleanly after a crash or power loss has a pending log, and Windows refuses it with a confusing error. VHD Studio detects the log and replays it so the disk attaches normally.</p>
+        <p>The main window checks for a pending VHDX log before opening the disk. Select Attach to review recovery. By default, you can choose “Repair original with metadata backup…”. The snapshot omits file contents and cannot guarantee undo. Repair requires explicit confirmation even after a read-only Attach attempt. After success, Attach retries once, read-only. The main window also shows pending logs on locked VSUX images. For VSUX, Recover a VHDX copy… replays only a verified working copy. The recovered VHDX is unprotected. An image open for writing must be released before recovery.</p>
       </article>
       <article class="card">
         <h3><span class="n">04</span>Resize, shrink and convert</h3>
@@ -349,11 +350,13 @@ footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
         <h3><span class="n">07</span>VSUX password prompt (experimental)</h3>
         <p>New → Create one NTFS partition is enabled by default for VHD, VHDX and VSUX. It prepares one data volume on the newly created disk; clear the checkbox for a blank disk and a custom layout. The prepared option needs at least 64 MiB and administrator approval. Choose VSUX (soft protected drive) to set a password and finish with a locked image, then click Attach and enter its password to use the prepared volume.</p>
         <p>For an existing detached standalone VHDX, open Maintenance → Soft protection → Protect as VSUX… and set a password. It changes the extension to .vsux in the same folder without copying its payload. Password information stays inside the new VSUX file, including when you move it to another PC.</p>
-        <p>For a VSUX image, the toolbar's Soft protection button offers Convert back to VHDX…, Make self-contained… for earlier images, and Export recovery file…. To convert a detached image, enter its password and click OK. It removes the VSUX password metadata and changes the extension to .vhdx in the same folder without copying the payload. Protection and conversion report File already exists if the destination is taken; existing files are never replaced. Earlier images still need their original recovery file until explicitly upgraded; that file is kept after upgrading.</p>
+        <p>For a VSUX image, the toolbar's Soft protection button normally offers Repair original with metadata backup…, Recover a VHDX copy…, Convert back to VHDX…, Make self-contained… for earlier images, and Export recovery file…. To convert a detached image, enter its password and click OK. It removes the VSUX password metadata and changes the extension to .vhdx in the same folder without copying the payload. Protection and conversion report File already exists if the destination is taken; existing files are never replaced. Earlier images still need their original recovery file until explicitly upgraded; that file is kept after upgrading.</p>
         <p>If Attach succeeds but Explorer shows no drive, Drive → Disk Manager… selects the attached VSUX disk in Disk Manager for explicit partition, format and drive-letter actions. Volumes with a drive letter can be opened from Drive. Attach never initializes or formats a disk automatically.</p>
-        <p>Detach &amp; lock flushes, locks and dismounts its volumes first; open files stop it. After successful Attach, a temporary Windows-protected unlock session lets you relock without entering the password again. It is removed after confirmed lock or successful conversion back to VHDX and kept if safe relock fails. VSUX operations request administrator approval. Auto-mount and ordinary Maintenance operations remain unavailable for VSUX.</p>
+        <p>Detach &amp; lock flushes, locks and dismounts its volumes first; open files stop it. After successful Attach, a temporary Windows-protected unlock session lets you relock without entering the password again. It is removed after confirmed lock or successful conversion back to VHDX and kept if safe relock fails. Relocking an already detached VSUX leaves any interrupted-session warning in place. Attach read-only, check your files and use Detach &amp; lock on the mounted disk. VSUX operations request administrator approval. Auto-mount and ordinary Maintenance operations remain unavailable for VSUX.</p>
+        <p>By default, when Attach detects a pending log on VSUX or ordinary VHDX, Repair original with metadata backup… saves and verifies a snapshot before Windows replays the log offline. The snapshot size follows the validated image layout and journal; it is not a full backup or guaranteed undo. This option requires typing REPLAY, modifies the original image and may leave VSUX unlocked. For VSUX, Recover a VHDX copy… instead creates and verifies a full working copy and replays only that copy, preserving the source. Both paths continue with read-only attachment after successful recovery. If you cancel attachment after repairing the original VSUX, check its lock status. VHD Studio can offer Detach &amp; lock when it confirms the image is unlocked and password information is available.</p>
+        <p>Close files and use Safety → Safely disconnect external drive… for supported USB disks. Otherwise, use Detach &amp; lock, wait for success, then use Windows Safely Remove Hardware. Always wait for removal confirmation. Closing VHD Studio alone does not detach the disk.</p>
         <p>The data stays unencrypted. The eight-byte signature lock blocks ordinary mounting while locked, including on another PC; specialists can bypass it. Initial protection, legacy upgrades and conversion back also update VHDX container metadata through Windows. An interrupted session can leave it unlocked, and power loss during a write carries risk. Keep a full backup before changing an existing image.</p>
-        <p>Both installers include the independent, self-contained VsuRecover.exe. It validates a detached image and restores only the eight signature bytes without a password or recovery file. An exported recovery file contains optional diagnostics, not a full backup. <a href="https://github.com/tgundhus/VHD-Studio/blob/master/docs/VSUX.md">Read the usage and recovery guide</a>.</p>
+        <p>Both installers include the independent, self-contained VsuRecover.exe. It validates a detached image, refuses pending logs and restores only the eight signature bytes without a password or recovery file. An exported recovery file contains optional diagnostics, not a full backup. <a href="https://github.com/tgundhus/VHD-Studio/blob/master/docs/VSUX.md">Read the usage and recovery guide</a>.</p>
       </article>
     </div>
   </div>
@@ -387,17 +390,25 @@ footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
 <section id="safety">
   <div class="wrap split">
     <div class="section-head">
-      <h2>Built not to lose your data</h2>
+      <h2>Protect your images with the Safety menu</h2>
       <p>VHD Studio refuses unsafe operations and verifies the data on real virtual disks in its end-to-end test suite. Experimental VSUX writes still carry power-loss risk; keep a full backup before using it.</p>
       <p><a href="https://github.com/tgundhus/VHD-Studio/blob/master/docs/SAFETY.md">Read the full data-safety model</a></p>
     </div>
     <ul class="checks">
-      <li>A verified backup before in-place Maintenance changes: the checksum is re-read from disk, and Windows must be able to open the backup as a virtual disk. VSUX actions do not make a full backup; optional recovery diagnostics are not a backup.</li>
-      <li>Disks that are attached, in use, or changed since you selected them are refused, not guessed at.</li>
-      <li>New disks, conversions and backups never replace an existing file.</li>
+      <li><b>Safely disconnect external drive…</b> Review the selected USB disk, its volumes and attached images. VHD Studio detaches listed images, checks VSUX locks and requests Windows ejection. Where supported, it finds renamed VSUX files on the same volume by file ID. An unresolved VSUX session stops removal. Wait for confirmation. If a step fails, keep the drive connected and refresh. Detached images stay detached.</li>
+      <li><b>Check interrupted sessions…</b> Review tracked images on reconnected USB or removable drives. If VHD Studio missed a clean detach, attach read-only to check your files and detach cleanly before requesting write access, making offline Maintenance changes or changing VSUX protection. Explicit log recovery remains available. Shutdown or another tool detaching an image can also leave a session unconfirmed.</li>
+      <li><b>Back up or resume…</b> Copy one detached VHD, VHDX, AVHD, AVHDX or VSUX file to a new local path, including another drive. A manual backup retains any pending log. Save parents and legacy VSUX recovery files separately.</li>
+      <li><b>Recovery Center…</b> Browse backups, metadata snapshots and repair reports. Manual and local Maintenance backups save SHA-256 receipts in your profile. Browse… can find an older or renamed backup’s receipt by file identity. <b>Inspect recovery backup</b> checks the recorded hashes without mounting or restoring an image. When no saved SHA-256 exists, the calculated hash is for reference only.</li>
+      <li><b>Strict data safety…</b> An administrator can enable this for all users. It requires verified full backups before in-place Maintenance changes and blocks forced detach and unattended log replay. Use Maintenance → Repair → Replay log for VHDX or Recover a VHDX copy… for VSUX. Disk Manager and VSUX format changes have their own safeguards.</li>
+      <li>Pause manual backups, local Maintenance backups and VSUX recovery copies during copying or verification. Wait for confirmation. Keep the <code>.partial</code> and <code>.partial.resume</code> files together. On the same PC and account, reopen the original and repeat the operation. Choose Open partial… for a manual backup or Resume partial for Maintenance and VSUX. VHD Studio rechecks saved bytes and verifies the full copy with SHA-256. Network Maintenance backups must start over.</li>
+      <li>For VSUX recovery interrupted after copying and before replay, keep the finished <code>.vhdx</code> and its matching <code>.vhdx.partial.resume</code>. Reopen the original VSUX and choose Recover a VHDX copy… → Continue verified copy. VHD Studio rereads both images, verifies SHA-256 and asks you to confirm one replay attempt. Replay itself cannot resume.</li>
+      <li>Maintenance offers a full backup before in-place changes. Pausing or cancelling the backup stops the following operation. Ordinary Maintenance backups must open in Windows. Replay log keeps the exact pre-repair copy, including the pending log, even if Windows cannot open it yet. Only the original is repaired. Keep a separate full backup before VSUX protection, legacy upgrades or conversion back.</li>
+      <li>Maintenance checks the selected files before making changes. Merge verifies the parent disk against the one you confirmed.</li>
+      <li>Keep backups on a separate physical drive. Manual backups, Maintenance backups and VSUX recovery copies warn when the physical drive is the same or cannot be confirmed. <b>No</b> is the default. For VSUX recovery, Windows must also confirm the destination is outside mounted virtual disks before copying. Full image backups and recovery copies require a folder without Windows Encrypting File System (EFS) encryption.</li>
+      <li>New disks, conversions and backups never replace an existing file. If disk creation or conversion fails or you cancel, an incomplete file may remain. Never mount it. Check the reported destination and use a new name to retry.</li>
       <li>System, boot, page-file and image-hosting disks are protected.</li>
-      <li>Volumes are flushed and locked before detach. Open files mean a retry prompt, not lost work.</li>
-      <li>Destructive actions need typed confirmation, and every change is written to an audit log.</li>
+      <li>On tracked external drives and in strict mode, normal detach checks volume locks, flushes of writable volumes, dismounts and detachment. If files are open, you can retry or cancel. A forced detach leaves the session unconfirmed. Wait for successful detach before ejecting the physical drive.</li>
+      <li>Destructive actions need typed confirmation. The service records operations in its audit log.</li>
     </ul>
   </div>
 </section>
@@ -436,7 +447,7 @@ footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
     </div>
     <div>
       <p>VHD Studio is based on <a href="https://github.com/medo64/VhdAttach">VHD Attach</a> by Josip Medved, who created it and maintained versions 1.0 to 4.22 from 2009 to 2020. The attach engine and auto-mount service are his work. VHD Studio 5 moves the code to .NET 10 and adds the maintenance tools, the Disk Manager and data-safety hardening.</p>
-      <p style="margin-top:14px">Upgrading is automatic: setup removes VHD Attach 4.x and its service, and keeps your auto-mount list.</p>
+      <p style="margin-top:14px">Setup removes VHD Attach 4.x and its service and keeps your auto-mount list. Review older local entries in Options and use Confirm image… before relying on them at startup.</p>
     </div>
   </div>
 </section>
@@ -483,15 +494,15 @@ footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
       </div>
       <div>
         <h3>How do I auto-mount a VHD or VHDX at startup?</h3>
-        <p>Open the disk in VHD Studio and turn on auto-mount from the toolbar. The VHD Studio service re-attaches it at every boot, optionally read-only, without a drive letter, or mounted into an empty folder. This also works for Dev Drive VHDX files, which Windows does not re-attach on its own.</p>
+        <p>Open the disk in VHD Studio and turn on auto-mount from the toolbar. The service can attach it at startup, optionally read-only, without a drive letter, or in an empty folder. This also works for Dev Drive VHDX files. Startup skips a local entry when its saved identity is missing or no longer matches. Check the image at the saved path. If it is the intended image, select the paused entry in Options → Auto-mount at startup, choose Confirm image… and click OK. The service skips disks with pending VHDX logs and records the reason in the audit log. An interrupted session on a tracked external drive also blocks writable auto-mount. Open the image to review recovery.</p>
       </div>
       <div>
         <h3>Why does my VHDX give “Access denied” after a crash?</h3>
-        <p>A VHDX that was not closed cleanly, for example after a crash or power loss, has a log that has not been replayed, and Windows refuses to attach it. VHD Studio detects the pending log and replays it so the disk attaches normally. A read-only attach never writes to the file; it points you to Repair → Replay log, which makes a backup first.</p>
+        <p>A crash, power loss or unplugging a mounted disk can leave a pending VHDX log. Open the image and choose Attach to review recovery. By default, you can confirm “Repair original with metadata backup…”. Windows replays the log on the original after VHD Studio verifies a metadata snapshot. The snapshot omits file contents and cannot guarantee undo. Attach retries once, read-only. Strict data safety requires a full backup. Use Maintenance → Repair → Replay log and attach read-only afterwards. To continue a paused local backup, reopen Replay log and choose Resume partial. The backup retains the pending log and may need replay before Windows can open it.</p>
       </div>
       <div>
         <h3>Is VHD Studio the same as VHD Attach?</h3>
-        <p>VHD Studio is the successor to VHD Attach by Josip Medved, who maintained versions 1.0 to 4.22 from 2009 to 2020. VHD Studio 5 keeps his attach engine and auto-mount service and adds maintenance tools, a Disk Manager and data-safety hardening. Setup removes VHD Attach 4.x automatically and keeps your auto-mount list.</p>
+        <p>VHD Studio is the successor to VHD Attach by Josip Medved, who maintained versions 1.0 to 4.22 from 2009 to 2020. VHD Studio 5 keeps his attach engine and auto-mount service and adds maintenance tools, a Disk Manager and data-safety hardening. Setup removes VHD Attach 4.x automatically and keeps your auto-mount list. Review older local entries in Options and use Confirm image… before relying on them at startup.</p>
       </div>
       <div>
         <h3>Is VHD Studio free?</h3>

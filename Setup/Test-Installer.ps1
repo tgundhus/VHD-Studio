@@ -121,6 +121,21 @@ function Install-Product([string] $Installer, [string] $CaseName, [bool] $Standa
     if ($Installer -ne $PreviousInstaller) { Assert-ExtensionDefaults }
 }
 
+function Uninstall-Product([string] $LogPath) {
+    Invoke-Bounded (Join-Path $appDirectory 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG=' + $LogPath))
+    # Inno's launcher exits before the second phase runs usPostUninstall and restores Explorer defaults.
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $log = Get-Content -LiteralPath $LogPath -Raw -ErrorAction SilentlyContinue
+        if ($log -match 'Log closed\.\s*$') {
+            if ($log -notmatch 'Uninstallation process succeeded\.') { throw "Uninstall failed. Inspect $LogPath" }
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timed out waiting for the uninstaller to finish. Inspect $LogPath"
+}
+
 # Exercise each extension's default ProgID independently of the Windows.*File default verb.
 $extensionDefaults = @{ '.vhd' = 'OtherApp.Vhd'; '.vhdx' = 'OtherApp.Vhdx'; '.iso' = 'OtherApp.Iso' }
 function Set-AssociationFixture([string] $Subkey, [string] $Value) {
@@ -277,7 +292,7 @@ try {
     foreach ($className in 'Windows.VhdFile', 'Windows.IsoFile') {
         Set-AssociationFixture "$className\shell" 'OtherApp-Open'
     }
-    Invoke-Bounded (Join-Path $appDirectory 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG=' + (Join-Path $ResultsDirectory 'uninstall-upgraded.log')))
+    Uninstall-Product (Join-Path $ResultsDirectory 'uninstall-upgraded.log')
     if (Get-Service VhdStudio -ErrorAction SilentlyContinue) { throw 'Same-directory uninstall left its service registered.' }
     Assert-ExtensionDefaults
     foreach ($className in 'Windows.VhdFile', 'Windows.IsoFile') {
@@ -311,7 +326,7 @@ try {
     $null = $installedService.Handle
     $ownedProcesses.Add($installedService)
     $uninstallLog = Join-Path $ResultsDirectory 'uninstall.log'
-    Invoke-Bounded (Join-Path $appDirectory 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG=' + $uninstallLog))
+    Uninstall-Product $uninstallLog
     if (-not $installedService.HasExited) { throw 'Uninstall left its service process running.' }
     if (Test-Path -LiteralPath $servicePath) { throw 'Uninstall left the installed service executable on disk.' }
     if ((Get-Content -LiteralPath $uninstallLog -Raw) -match 'Failed to delete the file') { throw 'Uninstall failed to delete installed files; inspect its log.' }

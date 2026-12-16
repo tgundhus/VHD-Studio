@@ -253,3 +253,8 @@ Read this when you want to know what changed in the documentation and when. Appe
   backup destinations. Synchronized the startup and upgrade FAQs with their JSON-LD.
 - Documented the service compatibility check for saving startup image identities in
   [safety](SAFETY.md#startup-auto-mount).
+
+## 2026-12-16
+- Published the [5.3.0 changelog](../CHANGELOG.md#530) covering recovery and resumable
+  backups, external drives, startup image checks, Explorer actions, installer fixes
+  and VHDX automation.

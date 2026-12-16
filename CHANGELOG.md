@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.3.0
 
 ### New
 - **Safety → Safely disconnect external drive…** reviews a supported USB disk, detaches

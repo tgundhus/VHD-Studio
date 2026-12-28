@@ -68,10 +68,11 @@ namespace VhdAttach {
         }
 
         /// <summary>
-        /// Opens a pre-filled GitHub issue. The user sees and edits everything before submitting.
+        /// Build from known fields only. Exception messages, file names, data and stack
+        /// trace text can all contain private information, even inside nested exceptions.
         /// </summary>
-        public static void ReportIssue(Exception exception = null) {
-            var title = (exception == null) ? "" : exception.GetType().Name + ": " + Truncate(exception.Message, 120);
+        internal static (string Title, string Body) CreateReport(Exception exception) {
+            var title = "";
             var body = new StringBuilder();
             body.AppendLine("**What happened?**");
             body.AppendLine();
@@ -81,25 +82,40 @@ namespace VhdAttach {
             body.AppendLine("- " + Environment.OSVersion.VersionString + (Environment.Is64BitOperatingSystem ? " (64-bit)" : " (32-bit)"));
             body.AppendLine("- .NET " + Environment.Version);
             if (exception != null) {
+                var type = exception.GetType();
+                title = type.Assembly == typeof(Exception).Assembly || type.Assembly == typeof(Feedback).Assembly
+                    ? type.Name : "Application error";
                 body.AppendLine();
                 body.AppendLine("**Exception**");
-                body.AppendLine("```");
-                body.AppendLine(Truncate(exception.ToString(), 4000));
-                body.AppendLine("```");
+                body.AppendLine($"{title} (0x{exception.HResult:X8})");
+                int included = 0;
+                foreach (var frame in new StackTrace(exception, false).GetFrames()) {
+                    var method = frame.GetMethod();
+                    var owner = method?.DeclaringType;
+                    if (owner?.Assembly != typeof(Feedback).Assembly) { continue; }
+                    body.AppendLine($"- {owner.Name}.{method.Name}");
+                    if (++included == 5) { break; }
+                }
             }
-            var url = Branding.IssuesUrl + "/new?title=" + Uri.EscapeDataString(title) + "&body=" + Uri.EscapeDataString(body.ToString());
-            OpenUrl(url);
+            return (title, body.ToString());
+        }
+
+        public static void ReportIssue(Exception exception = null, IWin32Window owner = null) {
+            var report = CreateReport(exception);
+            if (exception != null) {
+                var text = "Review this report on your computer. Choosing Yes sends the following title and details to GitHub in the browser URL. "
+                    + "You can edit the issue on GitHub before posting it publicly.\n\n"
+                    + report.Title + "\n\n" + report.Body + "\nOpen GitHub with these details?";
+                if (Medo.MessageBox.ShowQuestion(owner, text, MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
+            }
+            OpenUrl(Branding.IssuesUrl + "/new?title=" + Uri.EscapeDataString(report.Title) + "&body=" + Uri.EscapeDataString(report.Body));
         }
 
         public static void ShowUnhandledException(IWin32Window owner, Exception exception) {
-            var text = "An unexpected error occurred.\n\n" + exception.Message + "\n\nDo you want to open a pre-filled bug report on GitHub? You can review it before it is submitted.";
+            var text = "An unexpected error occurred.\n\n" + exception.Message + "\n\nPreview a report locally? It excludes the error message and file paths.";
             if (Medo.MessageBox.ShowError(owner, text, MessageBoxButtons.YesNo) == DialogResult.Yes) {
-                ReportIssue(exception);
+                ReportIssue(exception, owner);
             }
-        }
-
-        private static string Truncate(string text, int length) {
-            return (text.Length <= length) ? text : text.Substring(0, length) + "…";
         }
 
         private static void OpenUrl(string url) {

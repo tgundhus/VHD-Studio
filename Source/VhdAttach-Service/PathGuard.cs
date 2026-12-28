@@ -41,10 +41,16 @@ namespace VhdAttachCommon {
             }
         }
 
+        // Only a validated PathGuard may supply a directory identity.
+        internal FileIdentity Identity => ReadIdentity(Handle, allowDirectory: true);
+
         /// <summary>Identify the open file itself, independent of its name or a copied virtual disk ID.</summary>
-        internal static FileIdentity GetIdentity(SafeFileHandle handle) {
+        internal static FileIdentity GetIdentity(SafeFileHandle handle) => ReadIdentity(handle, allowDirectory: false);
+
+        private static FileIdentity ReadIdentity(SafeFileHandle handle, bool allowDirectory) {
             if (!NativeMethods.GetFileInformationByHandle(handle, out var info)) { throw new Win32Exception(); }
-            if (info.NumberOfLinks != 1 || (info.FileAttributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) {
+            var directory = (info.FileAttributes & (uint)FileAttributes.Directory) != 0;
+            if ((info.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0 || (directory ? !allowDirectory : info.NumberOfLinks != 1)) {
                 throw new IOException("Use a regular file without links for this operation.");
             }
             if (!NativeMethods.GetFileInformationByHandleEx(handle, NativeMethods.FileIdInfo, out var identity, Marshal.SizeOf<FileIdentity>())) {

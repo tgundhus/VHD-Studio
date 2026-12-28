@@ -100,29 +100,38 @@ callers and add an admin-managed allow-list mode for shared or RDS machines.
 
 ## 6. Roadmap
 
-The first agent-automation increment now provides a JSON CLI and local stdio MCP tools for
-scoped VHDX creation, inspection, attach, safe detach and request status. See
-[the automation guide](product/automation.md). General headless maintenance below remains future
-work; portable workspace manifests, differencing task templates and unattended VSUX credential
-integration are follow-on increments.
+The preceding sections describe the original 5.0 proposal. See the [changelog](../CHANGELOG.md)
+for released features and [data safety](SAFETY.md) for current safeguards.
 
-### P0: next release (5.1)
-* **Command-line maintenance**, e.g. `VhdStudio.exe /compact "disk.vhdx" [/zeroonly]`, `/resize`,
-  `/convert`. This makes it usable for scheduled FSLogix/VDI/WSL clean-up and in scripts.
-* **Compact wizard for WSL/Docker**: find `ext4.vhdx` files automatically, run `fstrim` through
-  `wsl -e`, compact them in one batch, and show the space recovered.
-* **Repair context menu** button in Options (upstream #4).
-* **Per-disk auto-mount editor**: options, retry delay for NAS or BitLocker-dependent volumes,
-  boot order, and a log of the last attach result.
-* **Attach dialog options**: read-only, no drive letter, mount folder, initialize new disk.
+### Shipped in 5.3.0
+
+* Options can diagnose and repair Explorer commands. Machine-wide Explorer changes require
+  administrator approval. Startup checks local image identities and skips detected pending logs.
+* The JSON CLI and local MCP server support scoped VHDX creation, inspection, attachment,
+  safe detach and request status.
+
+### In the working tree, unreleased
+
+* **Options** adds per-image startup mount locations, retry delays and last startup results.
+* **Tools** adds an attached image dashboard, temporary writable differencing disks and batch
+  WSL / Docker cleanup with verified backups and a space savings report. Users run `fstrim`
+  inside Linux themselves.
+* [Automation](product/automation.md) adds dry runs, progress and explicitly authorized backup,
+  compact, resize and conversion for detached standalone VHDX images. Operators can review
+  interrupted requests and reconcile them through the CLI after recovery.
+
+### P0
+* Combine read-only, no-letter and folder options in the interactive Attach dialog.
+  Keep initialization an explicit choice for new disks.
+* Offer optional in-distribution trimming before WSL shutdown.
 
 ### P1
 * **BitLocker unlock after attach** through Win32_EncryptableVolume. The password is entered in a
   Windows prompt and never stored in plain text.
-* **Set physical sector size** (512 ↔ 4096) and **attach with temporary writes** (a throw-away
-  differencing child, as in Arsenal Image Mounter).
-* **"What's attached" view** listing every attached virtual disk on the system, with its owning
-  process, using GetStorageDependencyInformation.
+* **Set physical sector size** (512 ↔ 4096).
+* Show the owning process for each attached disk where Windows can identify it.
+* Portable workspace manifests, differencing task templates and unattended VSUX credential
+  integration.
 * **winget / Scoop packages** and a portable ZIP.
 * **Admin-managed allow-list** for non-admin attach on shared machines.
 * Localization (strings are already centralized), plus dark mode for the new windows.

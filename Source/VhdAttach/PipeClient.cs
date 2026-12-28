@@ -40,20 +40,24 @@ namespace VhdAttach {
             data.Add("Path", PathHelper.ToServicePath(path));
             data.Add("Force", force.ToString(CultureInfo.InvariantCulture));
             data.Add("ExpectedImageId", expectedImageId?.ToString("D") ?? "");
-            return Send("Detach", data, 60000); //locking volumes may wait for short-lived handles
+            return Send(force ? "Detach" : "VerifiedDetach", data, 60000);
         }
 
         public static PipeResponse DetachDrive(string path, bool force = false) {
             var data = new Dictionary<string, string>();
             data.Add("Path", path);
             data.Add("Force", force.ToString(CultureInfo.InvariantCulture));
-            return Send("DetachDrive", data, 60000);
+            return Send(force ? "DetachDrive" : "VerifiedDetachDrive", data, 60000);
         }
 
         // A previous service must reject the new request instead of silently ignoring the checks.
         public static PipeResponse SafeDetach(string path, VhdAttachCommon.PathGuard.FileIdentity identity) =>
+            SafeDetach(path, identity, null);
+
+        internal static PipeResponse SafeDetach(string path, VhdAttachCommon.PathGuard.FileIdentity identity, System.Guid? expectedImageId) =>
             Send("SafeDetach", new Dictionary<string, string> {
                 ["Path"] = PathHelper.ToServicePath(path), ["FileIdentity"] = identity.Token,
+                ["ExpectedImageId"] = expectedImageId?.ToString("D") ?? "",
             }, 60000);
 
         public static PipeResponse WriteExplorerSettings(ExplorerSettings changes) {
@@ -72,11 +76,16 @@ namespace VhdAttach {
 
         internal static PipeResponse SendAutoAttachSettings(string[] files, bool validateOnly,
             System.Func<string, Dictionary<string, string>, int, PipeResponse> send) {
-            // An older service would silently discard image IDs and consent. Never retry a legacy command.
-            var operation = validateOnly ? "ValidateAutoAttachSettingsV2" : "WriteAutoAttachSettingsV2";
-            var response = send(operation, new Dictionary<string, string> { ["AutoAttachList"] = string.Join("|", files) }, 30000);
+            // Older services silently discard unknown options. Never downgrade a request with a custom retry delay.
+            var customDelay = System.Array.Exists(files, line => new VhdAttachCommon.FileWithOptions(line).RetryDelaySeconds > 0);
+            var operation = (validateOnly ? "ValidateAutoAttachSettings" : "WriteAutoAttachSettings") + (customDelay ? "V3" : "V2");
+            var response = send(operation, new Dictionary<string, string> {
+                ["AutoAttachList"] = string.Join("|", files),
+                ["AutoAttachRetrySettings"] = "True", // Distinguish an explicit return to automatic from a legacy edit.
+            }, 30000);
             if (response.IsError && (response.Message == "Unknown command." || response.ErrorCode == "UnknownCommand")) {
-                return new PipeResponse(true, "The installed service cannot verify startup images. Update the VHD Studio service before saving auto-mount changes.", "UnsupportedService");
+                var reason = customDelay ? "save custom retry delays" : "verify startup images";
+                return new PipeResponse(true, $"The installed service cannot {reason}. Update the VHD Studio service before saving auto-mount changes.", "UnsupportedService");
             }
             return response;
         }
@@ -157,7 +166,13 @@ namespace VhdAttach {
                 if (Pipe.HasBytesToRead) {
                     var buffer = Pipe.ReadAvailable();
                     var packetIn = Medo.Net.TinyPacket.Parse(buffer);
-                    return new PipeResponse(bool.Parse(packetIn["IsError"]), packetIn["Message"], packetIn["ErrorCode"], packetIn["DriveLetters"], packetIn["AutomationProtocol"]);
+                    var message = packetIn["Message"];
+                    if (packetIn["ErrorCode"] == "InUse") {
+                        message += VhdAttachCommon.VolumeUsage.Describe(packetIn["BusyProcesses"]);
+                    } else if ((operation is "VerifiedDetach" or "VerifiedDetachDrive") && message == "Unknown command.") {
+                        message = "Update the VHD Studio service to verify safe detach. The disk has not been detached.";
+                    }
+                    return new PipeResponse(bool.Parse(packetIn["IsError"]), message, packetIn["ErrorCode"], packetIn["DriveLetters"], packetIn["AutomationProtocol"]);
                 } else {
                     return new PipeResponse(true, "The service did not answer in time. The operation may still finish; refresh before trying again.", "Timeout");
                 }

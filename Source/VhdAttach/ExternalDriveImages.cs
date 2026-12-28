@@ -13,26 +13,34 @@ namespace VhdAttach {
     // which host volume each comes from. A drive-letter prefix cannot answer
     // that question for mounted folders or volumes with multiple access paths.
     internal static class ExternalDriveImages {
-        internal sealed record Attachment(string Volume, string RelativePath, bool IsParent);
+        internal sealed record Attachment(string Volume, string RelativePath, bool IsParent) {
+            public bool ReadOnly { get; init; }
+        }
 
         internal static Attachment[] Attached() {
             var result = new List<Attachment>();
             foreach (var device in AttachedDevices()) {
-                if (!IsNumberedDevice(device, @"\\.\PhysicalDrive") && !IsNumberedDevice(device, @"\\.\CDROM")) {
-                    throw new IOException("Windows returned an unknown virtual device. Check mounted images before removing this drive.");
-                }
-                using var handle = Native.CreateFileW(device, 0, FileShare.ReadWrite, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
-                if (handle.IsInvalid) { throw new Win32Exception(); }
-                ReadDependencies(handle, result);
+                result.AddRange(LocalDependencies(device));
             }
             return result.ToArray();
+        }
+
+        internal static List<Attachment> LocalDependencies(string device) {
+            if (!IsNumberedDevice(device, @"\\.\PhysicalDrive") && !IsNumberedDevice(device, @"\\.\CDROM")) {
+                throw new IOException("Windows returned an unknown virtual device. Check mounted images before removing this drive.");
+            }
+            using var handle = Native.CreateFileW(device, 0, FileShare.ReadWrite, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
+            if (handle.IsInvalid) { throw new Win32Exception(); }
+            var result = new List<Attachment>();
+            ReadDependencies(handle, result);
+            return result;
         }
 
         private static bool IsNumberedDevice(string device, string prefix) =>
             device.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
             && uint.TryParse(device.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out _);
 
-        private static string[] AttachedDevices() {
+        internal static string[] AttachedDevices() {
             var data = new char[2048];
             while (true) {
                 int bytes = data.Length * sizeof(char);
@@ -69,7 +77,9 @@ namespace VhdAttach {
                             || string.IsNullOrWhiteSpace(relative)) {
                             throw new IOException("Windows could not identify a mounted image's local host path.");
                         }
-                        result.Add(new Attachment(volume.TrimEnd('\\') + @"\", relative.TrimStart('\\'), (entry.Flags & 0x100) != 0));
+                        result.Add(new Attachment(volume.TrimEnd('\\') + @"\", relative.TrimStart('\\'), (entry.Flags & 0x100) != 0) {
+                            ReadOnly = (entry.Flags & 4) != 0,
+                        });
                     }
                     return;
                 } finally { Marshal.FreeHGlobal(buffer); }

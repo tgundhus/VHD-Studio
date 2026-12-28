@@ -88,7 +88,7 @@ Invoke-Step 'Publish' {
 }
 
 Invoke-Step 'Check published automation runtime' {
-    foreach ($name in 'VhdStudio.Automation.exe', 'VhdStudio.Automation.dll', 'VhdStudio.Automation.deps.json', 'VhdStudio.Automation.runtimeconfig.json') {
+    foreach ($name in 'VhdStudio.Automation.exe', 'VhdStudio.Automation.dll', 'VhdStudio.Automation.deps.json', 'VhdStudio.Automation.runtimeconfig.json', 'Schedule-Maintenance.ps1') {
         if (-not (Test-Path -LiteralPath (Join-Path $publishDir $name) -PathType Leaf)) { throw "Missing automation runtime file: $name" }
     }
     & (Join-Path $publishDir 'VhdStudio.Automation.exe') --help | Out-Null

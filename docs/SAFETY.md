@@ -91,6 +91,19 @@ drive-letter setting, saved identity and startup order. Use the matching VHD Stu
 service to save changes. An older service cannot verify the image IDs, so the app
 stops the save and asks you to update it.
 
+In Options, edit the access mode, drive-letter choice, mount folder and retry delay.
+The service attempts each entry up to five times. Automatic retries wait 1, 3, 5 and
+7 seconds. A custom delay of 1–300 seconds applies between attempts. The service
+rechecks the saved selection before attaching. Changed or removed entries are skipped.
+After attachment, a failed folder check is reported separately and never queues a
+second attachment. Check the last startup result before retrying manually. Malformed
+entries generate a warning and block overwriting the saved list.
+
+Setup waits for active service work to finish or defers the update. A stop during a
+retry delay marks unfinished entries interrupted. Restarting the service within the
+same boot does not repeat startup mounts. Earlier services lack the startup activity
+signal. Finish any pending work before upgrading them.
+
 The service skips any entry with a detected pending VHDX log, even if configured for
 writable attachment. It records **Auto-attach skipped** with the reason in the audit log
 and omits skipped entries from the retry list for this boot. A busy file can still be retried
@@ -130,11 +143,17 @@ or disk contents. It is separate from the per-user VSUX unlock receipt. In-place
 recovery on a tracked drive also records a session before changing the image, since
 replay can leave a VSUX file unlocked even if no disk was attached.
 
-For tracked images, USB removal and strict mode, a normal detach must identify the disk and
+For every normal detach, VHD Studio must identify the disk and
 its volumes, lock the volumes, flush writable volumes, dismount them and verify detachment.
 A failed check or forced detach leaves the session unconfirmed. If a check fails, keep
 the drive connected and inspect the state before retrying. Some volumes may already have
 been dismounted.
+
+When a lock fails, Windows may provide process IDs from the volume handle. VHD Studio
+shows up to five possible programs in your session. Some drivers provide no usable list.
+The list is advisory. VHD Studio never closes another application's files. Retry checks
+the locks again. A provider error during inspection means attachment is unknown and
+blocks actions that require a confirmed detached disk.
 
 On startup or reconnection, the app can offer to inspect an image whose previous session
 ended without a confirmed detach. Use **Safety → Check interrupted sessions…** for a
@@ -157,24 +176,24 @@ bytes plus 256 MiB. Use a different physical drive to protect against device fai
 Copy any parents and legacy VSUX recovery files separately. This standalone copy retains
 pending logs and can preserve existing damage. Keep incomplete and complete copies private.
 
-Manual backups, Maintenance backups and VSUX working copies warn if the destination is
+Manual backups, Maintenance backups and recovery working copies warn if the destination is
 on the same physical disk or VHD Studio cannot tell whether the disks are separate.
 **No** is the default. Choose a different physical device to protect against drive failure.
-Two drive letters can refer to partitions on the same disk. For VSUX recovery, Windows
+Two drive letters can refer to partitions on the same disk. For copy recovery, Windows
 must also confirm the destination is a local drive outside mounted disk images. If this
 check fails, recovery stops before creating or resuming the copy.
 
-Local Maintenance backups and VSUX **Recover a VHDX copy…** use the same resumable copy
+Local Maintenance backups and **Recover a VHDX copy…** for VHDX or VSUX use the same resumable copy
 process. Choose **New copy** to start. Network Maintenance backups must start over after
 an interruption.
 
 1. During copying or verification, select **Pause** for a manual backup, **Pause backup**
-   in Maintenance or **Pause copy** in VSUX recovery. Wait for confirmation.
+   in Maintenance or **Pause copy** during recovery. Wait for confirmation.
    Leave the original, `.partial` and `.partial.resume` files in place. Never mount a
    partial file. A restart does not automatically resume copying, maintenance or replay.
 2. On the same PC and Windows account, select the original and repeat the operation.
    Choose **Open partial…** for a manual backup or **Resume partial** for Maintenance
-   or VSUX copy recovery. Select the `.partial` file and review the operation again.
+   or copy recovery. Select the `.partial` file and review the operation again.
    A new drive letter is acceptable if the original files remain on the same volumes
    with the same names and relative paths.
 3. VHD Studio excludes writers to the source. It checks file identities, source attributes
@@ -183,11 +202,11 @@ an interruption.
 4. VHD Studio flushes and rereads the completed copy, compares SHA-256 hashes and renames
    the checked file by handle without replacing the destination. This verifies the copy's
    contents. Windows may still require repair or a complete differencing chain to open it.
-   Only after verification can the confirmed Maintenance operation or VSUX replay proceed.
+   Only after verification can the confirmed Maintenance operation or copy replay proceed.
    A previously completed backup cannot satisfy a new Maintenance operation's backup
    requirement.
 
-VSUX recovery can continue after a completed copy if replay has yet to start. Keep the
+Copy recovery can continue after a completed copy if replay has yet to start. Keep the
 finished `.vhdx` and its matching `.vhdx.partial.resume` in place. **Continue verified copy**
 requires both images to be detached. VHD Studio compares both files byte for byte and
 checks the saved SHA-256 hash before asking for permission to replay the copy. **No** is
@@ -212,7 +231,7 @@ and local Maintenance backups save a Windows-protected receipt under
 and file identity when available. If saving the receipt fails, keep the displayed hash
 separately. The user's registry also caches up to 32 recent entries. **Browse…** can
 match older receipts by path or file identity, including after a rename or drive letter
-change. A VSUX working copy changes during replay, so VHD Studio does not record its
+change. A recovery working copy changes during replay, so VHD Studio does not record its
 pre-replay hash as a backup receipt.
 
 Use **Browse…** for other local images, manifests and replay reports.
@@ -237,15 +256,43 @@ The separate manual backup command does not waive this check. Maintenance also b
 extension and in-place storage attribute repair. Disk Manager, new disk creation and VSUX
 format changes have separate safeguards.
 
-For a pending VHDX, use **Maintenance → Repair → Replay log** and then explicitly attach
+For a pending local standalone VHDX, recover a separate copy or use
+**Maintenance → Repair → Replay log** and then explicitly attach
 read-only to check the result. For VSUX, recover a separate VHDX copy. Strict mode disables
 repairing the original with a metadata snapshot alone.
+
+### Tools
+
+**Attached images…** lists images Windows can identify. Review the path and access
+mode before a safe detach. The dashboard rechecks the device, Windows file identity
+and persistent disk ID before detaching a virtual hard disk. ISO images have no disk ID.
+An unknown attachment state blocks disk changes.
+
+**Temporary writable disk…** creates a differencing image and protects the parent
+as read-only. Closing the window leaves the files and session intact. Detach before
+choosing **Keep files…**, **Review merge…** or **Discard changes…**. Discard checks
+the recorded child and requires typed confirmation. It permanently deletes the child.
+Keep the parent unchanged while any child still depends on it. A merge changes the
+parent and can invalidate siblings. Review the dependency list in Maintenance first.
+
+**WSL / Docker cleanup…** leaves filesystem trimming to the user. Save work and quit
+Docker Desktop before approving a shutdown of all WSL distributions. The wizard
+requires a verified backup before each zeroed-blocks-only compaction, retains backups
+and stops the batch on failure.
 
 ### Maintenance (image files)
 For Compact, Resize, Merge, Fix parent path and Reset identifier, Maintenance protects the
 selected files against writers and replacement during backup verification. It rechecks their
 identities before handing the operation to Windows. Merge also checks that the child still
 resolves to the parent you confirmed. A different parent stops the merge.
+
+For Merge and Reset identifier, check the dependency list. The scan covers direct files
+in the image and parent folders, local folders of recent and startup images, and folders
+added with **Include another folder…**. It cannot rule out children in subfolders,
+on disconnected media or in unreadable locations. A known child of the target blocks
+the change. Check any listed siblings or unreadable paths before deciding to continue.
+An unknown attachment state or unavailable required free-space measurement stops the
+operation. A resumed backup also needs space for any interrupted tail it must preserve.
 
 An unconfirmed session on the image or a parent being changed blocks offline changes,
 including VSUX protection, upgrade and conversion back. Use a read-only attachment and
@@ -261,7 +308,7 @@ the image and the partition size before retrying.
 | Make VSUX self-contained | detached clean image in the earlier recovery-file format, valid original recovery file and password | no | password record stored in VHDX user metadata through Windows, original lock state preserved, original recovery file retained |
 | Convert VSUX back to VHDX | detached clean image, valid password, corresponding `.vhdx` destination absent | no | own embedded password record removed through Windows, ordinary signature restored, file extension changed without copying the payload; recovery files retained |
 | In-place pending-log repair for VHDX or VSUX | strict mode off, explicit separate repair consent after Attach fails for a pending log, detached image, new metadata snapshot destination, validated layout and journal, verified saved range hashes and unchanged source identity/metadata before writes | not once replay starts | metadata snapshot before repair; ordinary signature restored if needed; native Windows replay offline; clean header and post-repair snapshot/report required; read-only attachment afterward; original modified, VSUX may remain unlocked; no full backup or guaranteed undo |
-| Recover a VSUX with a pending log to a full copy | explicit recovery, new local `.vhdx` destination or matching partial or verified copy awaiting replay, source writers excluded during copying | pause copy/verification only | VHD Studio rereads the copy and verifies SHA-256. Windows replays only the copy after signature restoration. A clean header is required before read-only attachment. The source stays unchanged. The working copy is unprotected. |
+| Recover a local standalone VHDX or VSUX with a pending log to a full copy | explicit recovery, new local `.vhdx` destination or matching partial or verified copy awaiting replay, source writers excluded during copying | pause copy/verification only | VHD Studio rereads the copy and verifies SHA-256. Windows replays only the copy after any required signature restoration. A clean header is required before read-only attachment. The source stays unchanged. The working copy is unprotected. |
 | Compact | detached, no pending log, dynamic or differencing | yes (documented safe) | file never grows |
 | Resize | detached, no pending log, ≥ smallest safe size, free space for fixed growth | no | size verified |
 | Convert | source detached, chain complete, destination new, free space for the full copy, sector size unchanged | yes | result size, type and sector size verified, source never modified. A partial destination may remain if interrupted. |
@@ -334,7 +381,8 @@ See [VSUX usage and recovery](VSUX.md).
 The separate recovery offered after a pending-log Attach failure lets Windows validate and replay
 the journal offline; it never manually clears `LogGuid`. Native replay can change additional
 container metadata beyond the public eight-byte signature. The user chooses either to modify the
-original after a verified metadata snapshot, or, for VSUX, to preserve it and repair a full verified copy.
+original after a verified metadata snapshot, or to preserve it and repair a full verified copy.
+The latter is the default for local VHDX and VSUX. For a network VHDX, use Maintenance.
 A clean post-replay header is required. In-place repair also saves a post-repair metadata snapshot
 and report. Snapshot storage defaults to `%LOCALAPPDATA%\VHD Studio\Recovery` (usually on C:)
 with a new unique subfolder and can be changed; its required size
@@ -390,7 +438,7 @@ describe this diagnostic retry; it does not guarantee that the drive can be deta
 The JSON CLI and local stdio MCP tools share operation checks. A user must explicitly grant a
 local image root and `--allow-write` for create, attach (including read-only attach) and safe
 detach. This bounded startup grant replaces repeated interactive confirmations for those actions
-only. Existing-image maintenance and arbitrary partition/physical-disk operations are not exposed.
+only. Arbitrary partition and physical-disk operations remain outside automation.
 The root and capacity limits are API guardrails, not OS isolation for another process under the
 same account. Reparse paths, hard-linked images and out-of-root paths are refused.
 
@@ -405,10 +453,25 @@ that cannot enforce those checks. Failed creation retains partial images for ins
 reply never proves a disk is detached.
 VSUX remains on its interactive password path.
 
+Backup, Compact, Resize and Convert default to dry runs. Execution requires a separate
+`--allow-maintenance` grant alongside `--allow-write`, a matching persistent image ID,
+explicit execution and an elevated Windows user. Inputs must be detached, clean standalone
+VHDX images within the capacity limit. Compact and Resize require a verified, protected
+full backup, even when strict mode is off. Outputs must be new. A separate local backup
+root can be authorized. Shared or unknown physical placement needs an additional grant.
+Daily task registration is explicit and uses the signed-in administrator's account.
+Each run checks the disk ID and Windows identities of the workspace, source file and
+folders, then creates a fresh backup. Older backups are never pruned.
+
 Mutation intent and results are stored under `.vhdstudio-operations` in the configured root.
+Automation reserves the workspace by volume and directory ID across Windows accounts.
+Reconciliation cannot clear a running operation while it holds that reservation.
 Repeating a request ID does not rerun the operation. Interrupted or timed-out requests remain
 unknown and block further mutations of that image until operator recovery; status includes a
-separate fresh inspection. Agent disconnection never forces detach or cancels unsafe work.
+separate fresh inspection. Unresolved maintenance requests also block the recorded output
+path in that workspace. Operators can look up pending requests by path and reconcile
+checked files through the CLI without removing history or rerunning the request.
+Agent disconnection never forces detach or cancels unsafe work.
 Status readers permit atomic journal replacement and retain complete snapshots. Saved and incoming
 path spellings are normalized before checking unresolved requests, including 8.3 directory aliases.
 The service records caller-attributed creation, attachment and detachment in its audit log.
@@ -460,10 +523,8 @@ GitHub Actions runs them on every build, because the hosted Windows runners are 
 * Outside strict mode, "Detach anyway" lets an administrator force detach. It and the
   separate physical-disk unlock require explicit confirmation and administrator rights,
   and are audit-logged.
-* Outside strict mode, ordinary detach of untracked images checks volume locks but some flush and
-  dismount checks are best effort. It locks volumes by their first extent. A volume spanning several disks (dynamic disks)
-  is not locked on its other disks. Such configurations are rare for virtual disks, and Disk Manager
-  protects LDM members.
+* Some filesystems and multi-disk layouts prevent Windows from confirming the complete
+  volume inventory. Normal detach refuses an unverified layout. Disk Manager protects LDM members.
 * Files inside OneDrive (cloud-file reparse points) and other linked folders cannot be attached
   through the service. Copy them to a normal folder first.
 * VHD (not VHDX) parents are matched by identifier only. A modified copy of a VHD parent with the same

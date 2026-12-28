@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Safety and reliability
+- Disk Manager distinguishes repair results from provider errors, preserves the outcome
+  after refresh and rechecks the selected disk before Retrim or Spot fix. Physical
+  changes require confirmation of the target disk. Destructive actions show a preview.
+- Normal detach verifies volume discovery, locks, writable flushes, dismounts and the
+  final detach. Busy volumes can show programs to close when Windows identifies them.
+- Unknown attachment state and unavailable free-space checks stop changes. Merge and
+  Reset identifier check more folders for children and let you add other locations.
+- Attach offers recovery on a verified working copy first for local standalone VHDX
+  and VSUX images. Successful recovery retries attachment once, read-only.
+- Startup rechecks each selection on retry and reports failed folder mounts separately.
+  Setup defers upgrades while the service is working.
+- Image inspection runs in the background and discards stale results. Crash reports
+  provide a local preview and omit paths, exception messages and raw stack traces.
+
+### Tools and automation
+- Review attached images, create temporary writable child disks, or reclaim space in
+  WSL 2 and Docker Desktop disks with verified backups.
+- Edit startup access, mount location and retry delay in Options and see the last result.
+- Plan and execute backup, compact, resize and convert with the CLI or MCP. Execution
+  requires explicit grants and elevation. Compact and Resize require verified backups.
+  Optional daily tasks support backup and compact.
+- Find pending requests by path, review both source and destination and reconcile a
+  checked outcome from the CLI without replaying the original request.
+
 ## 5.3.0
 
 ### New

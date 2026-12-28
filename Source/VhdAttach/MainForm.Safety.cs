@@ -39,21 +39,16 @@ namespace VhdAttach {
             return menu;
         }
 
-        private void RefreshSafetySelection() {
+        private async void RefreshSafetySelection() {
             if (VhdFileName == null) { return; }
-            // The device can disappear between checking the path and reading the image.
-            if (File.Exists(VhdFileName)) {
-                try {
-                    UpdateData(VhdFileName);
-                    return;
-                } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) {
-                    Medo.MessageBox.ShowWarning(this, "Could not refresh the selected image.\n\n" + error.Message);
-                }
+            UpdateData(VhdFileName);
+            var version = SelectionVersion;
+            await RefreshTask;
+            if (IsDisposed || Disposing || SelectionVersion != version) { return; }
+            if (CurrentImage?.Error is FileNotFoundException or DirectoryNotFoundException or DriveNotFoundException) {
+                VhdFileName = null;
+                UpdateData(null);
             }
-            VhdFileName = null;
-            LastVsuxDisplayState = null;
-            Text = Medo.Reflection.EntryAssembly.Title;
-            UpdateData(null);
         }
 
         protected override void WndProc(ref Message m) {

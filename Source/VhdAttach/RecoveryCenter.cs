@@ -158,8 +158,10 @@ namespace VhdAttach {
                 if (parts.Length != 1) { return null; }
                 return item.operation switch {
                     MaintenanceBackup when IsImage(item.details) => new Entry(item.time, item.details, item.target, "Verified at creation", false),
-                    "VSUX Recover a VHDX copy" when IsImage(item.details) => new Entry(item.time, item.details, item.target, "Replay completed on copy", false),
-                    "VSUX Repair original with metadata backup" => new Entry(item.time, item.details, item.target, "Replay completed", true),
+                    "VSUX Recover a VHDX copy" or "VHDX Recover a VHDX copy" when IsImage(item.details) =>
+                        new Entry(item.time, item.details, item.target, "Replay completed on copy", false),
+                    "VSUX Repair original with metadata backup" or "VHDX Repair original with metadata backup" =>
+                        new Entry(item.time, item.details, item.target, "Replay completed", true),
                     _ => null,
                 };
             } catch (JsonException) { return null; }

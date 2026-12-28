@@ -33,7 +33,7 @@ namespace VhdAttachTest {
                 var keep = disk.WriteFiles(6, 8 * MB, "keep");
                 var drop = disk.WriteFiles(12, 8 * MB, "drop");
                 disk.DeleteFiles(drop.Keys);
-                StorageManager.RetrimVolume(disk.DataPartition());
+                StorageManager.RetrimVolume(disk.StorageDisk(), disk.DataPartition());
                 disk.Detach();
                 var before = new FileInfo(disk.FileName).Length;
 

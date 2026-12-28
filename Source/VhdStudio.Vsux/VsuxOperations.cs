@@ -184,12 +184,18 @@ public static class VsuxOperations {
 
     /// <summary>Lock using a password or, if null, a verified unlock session.</summary>
     /// <returns>True only for a verified detach followed by a successful lock. False if already detached.</returns>
-    public static bool DetachAndLock(string containerPath, string? password, Action? verifySelection = null) {
+    public static bool DetachAndLock(string containerPath, string? password, Action? verifySelection = null) =>
+        DetachAndLock(containerPath, password, verifySelection, null);
+
+    public static bool DetachAndLock(string containerPath, string? password, Action? verifySelection, Guid? expectedDiskId) {
         var path = ContainerPath(containerPath);
         using var folder = SignatureFile.PinDirectory(path);
         UnlockSessionReceipt receipt;
         bool didDetach;
         using (var image = SignatureFile.Open(path, allowPendingLog: true, exclusive: false)) {
+            if (expectedDiskId.HasValue && image.DiskId != expectedDiskId.Value) {
+                throw new IOException("The VSUX disk identifier changed. Refresh the drive list before trying again.");
+            }
             var descriptor = PasswordDescriptor.ForImage(image, path);
             if (password != null) {
                 descriptor.Verify(password);

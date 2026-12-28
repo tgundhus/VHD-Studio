@@ -91,24 +91,28 @@ namespace VhdAttach {
                                 if (this.VsuxResult != DialogResult.OK) { break; }
                                 continue;
                             }
-                            this._notices.Add("Recovered copy: " + recoveryPath + "\nThe original VSUX was preserved. Check your files and keep the original.");
                         } else {
                             if (this.VsuxResult != DialogResult.OK) { break; }
                             continue;
                         }
                     }
 
-                    // Fail before IPC for a known pending log, including with an older installed service.
-                    // The service flag also protects against a log appearing after this preflight.
-                    var res = VhdxHeader.NeedsLogReplay(iFile.FullName)
-                        ? new PipeResponse(true, "The VHDX has a pending log. Use Maintenance → Repair → Replay log for a full backup.", "LogReplayRequired")
-                        : this.AttachOrdinary(iFile.FullName, inspectOnly, !recovered && this.InitializeDisk, avoidLetters);
-                    if (ShouldOfferLogRecovery(iFile.FullName, res)) {
-                        if (recovered) { throw PendingAgain(); }
-                        var recoveryPath = this.OfferRecovery(iFile.FullName);
-                        if (recoveryPath == null) { break; }
-                        // Exactly one read-only retry. A failed retry is reported, never repaired repeatedly.
-                        res = this.AttachOrdinary(recoveryPath, readOnly: true, initialize: false, avoidLetters);
+                    PipeResponse res;
+                    if (recovered) {
+                        // A VSUX copy can reach this path from an initially writable request.
+                        res = AttachRecovered(iFile.FullName, avoidLetters, this.AttachOrdinary);
+                    } else {
+                        // Fail before IPC for a known pending log, including with an older installed service.
+                        // The service flag also protects against a log appearing after this preflight.
+                        res = VhdxHeader.NeedsLogReplay(iFile.FullName)
+                            ? new PipeResponse(true, "The VHDX has a pending log. Use Maintenance → Repair → Replay log for a full backup.", "LogReplayRequired")
+                            : this.AttachOrdinary(iFile.FullName, inspectOnly, this.InitializeDisk, avoidLetters);
+                        if (ShouldOfferLogRecovery(iFile.FullName, res)) {
+                            var recoveryPath = this.OfferRecovery(iFile.FullName);
+                            if (recoveryPath == null) { break; }
+                            iFile = new FileInfo(recoveryPath);
+                            res = AttachRecovered(iFile.FullName, avoidLetters, this.AttachOrdinary);
+                        }
                     }
                     if (res.IsError) {
                         this._exceptions.Add(new InvalidOperationException(iFile.Name, new Exception(res.Message)));
@@ -126,7 +130,20 @@ namespace VhdAttach {
             var recovery = this.Invoke(() => LogRecoveryPrompt.Offer(this, imagePath));
             this.VsuxResult = recovery.Status;
             this.RecoveredFileName = recovery.FileName;
+            if (recovery.FileName != null && !string.Equals(recovery.FileName, imagePath, StringComparison.OrdinalIgnoreCase)) {
+                this._notices.Add("Recovered copy: " + recovery.FileName + "\nCheck your files and keep the unchanged original.");
+            }
             return recovery.FileName;
+        }
+
+        // A successful replay only permits one read-only attempt on the selected result.
+        internal static PipeResponse AttachRecovered(string path, string avoidLetters, Func<string, bool, bool, string, PipeResponse> attach) {
+            var header = VhdxHeader.Read(path, denyWriters: true)
+                ?? throw new IOException("A valid VHDX header could not be confirmed after recovery. No attachment was attempted.");
+            if (header.HasPendingLog) { throw PendingAgain(); }
+            var response = attach(path, true, false, avoidLetters);
+            if (ShouldOfferLogRecovery(path, response)) { throw PendingAgain(); }
+            return response;
         }
 
         private DialogResult AttachVsux(string path, bool afterRepair, bool inspectOnly = false) {

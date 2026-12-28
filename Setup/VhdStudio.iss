@@ -247,6 +247,13 @@ function QueryFullProcessImageName(Process: THandle; Flags: LongWord; FileName: 
   external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
   external 'WaitForSingleObject@kernel32.dll stdcall';
+function CreateActivityMutex(Attributes: THandle; InitialOwner: Boolean; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function ReleaseActivityMutex(Handle: THandle): Boolean;
+  external 'ReleaseMutex@kernel32.dll stdcall';
+function OpenCommandPipe(Name: String; Access, Sharing: LongWord; Attributes: THandle;
+  Disposition, Flags: LongWord; TemplateFile: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
 function TerminateProcess(Process: THandle; ExitCode: LongWord): Boolean;
   external 'TerminateProcess@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): Boolean;
@@ -260,6 +267,7 @@ const
   DesktopRuntimeKey  = 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App';
   RuntimeDownloadUrl = 'https://dotnet.microsoft.com/download/dotnet/10.0';
   ClassesKey = 'Software\Classes\';
+  ServiceBusy = 'VHD Studio is busy. Wait for disk operations to finish, then retry. The service was left running.';
 
 var
   PreserveExplorerDefaults: Boolean;
@@ -472,9 +480,9 @@ end;
 
 { Keep a handle to the SCM's process before requesting stop: older versions can report
   STOPPED while their process still holds files open. Never kill by image name or a reused PID. }
-function StopServiceProcess(RemoveRegistration: Boolean): String;
+function StopReservedService(RemoveRegistration: Boolean): String;
 var
-  Manager, Service, Process: THandle;
+  Manager, Service, Process, Pipe: THandle;
   Status: TServiceStatusProcess;
   StopStatus: TServiceStatus;
   ImagePath: String;
@@ -483,6 +491,7 @@ var
 begin
   Result := '';
   Process := 0;
+  Pipe := 0;
   Manager := OpenSCManager(0, 0, $0001); { SC_MANAGER_CONNECT }
   if Manager = 0 then begin Result := ServiceError('Cannot open the service manager'); Exit; end;
   try
@@ -517,6 +526,18 @@ begin
         if not IsInstalledServicePath(ImagePath) then begin
           Result := 'The VHD Studio service points to another installation: ' + ImagePath + '. Stop that service before continuing.';
           Exit;
+        end;
+        { Older versions have no activity mutex. Reserve their single command pipe
+          before STOP. Send no data and allow identification only. A hung startup
+          fixture or a missing runtime can have no listener at all. }
+        Pipe := OpenCommandPipe('\\.\pipe\VhdStudio-Commands', 3, 0, 0, 3, $110000, 0);
+        if Pipe = THandle(-1) then begin
+          ErrorCode := DLLGetLastError;
+          Pipe := 0;
+          if ErrorCode = 231 then begin Result := ServiceBusy; Exit; end; { ERROR_PIPE_BUSY }
+          if ErrorCode <> 2 then begin
+            Result := 'Cannot check for active VHD Studio requests: ' + SysErrorMessage(ErrorCode) + '.'; Exit;
+          end;
         end;
         Log('Stopping VHD Studio service PID ' + IntToStr(Status.ProcessId) + ': ' + ImagePath);
       end;
@@ -556,11 +577,48 @@ begin
       if RemoveRegistration and not DeleteService(Service) then
         Result := ServiceError('Cannot remove the VHD Studio service');
     finally
+      if Pipe <> 0 then CloseHandle(Pipe);
       if Process <> 0 then CloseHandle(Process);
       CloseServiceHandle(Service);
     end;
   finally
     CloseServiceHandle(Manager);
+  end;
+end;
+
+{ Match ServiceActivity.cs. Hold both reservations from the idle check through
+  the last possible termination, including cleanup of old service processes. }
+function ReserveActivity(const Name: String; var Handle: THandle): String;
+var
+  WaitResult: LongWord;
+begin
+  Handle := CreateActivityMutex(0, False, Name);
+  if Handle = 0 then begin Result := ServiceError('Cannot check VHD Studio activity'); Exit; end;
+  WaitResult := WaitForSingleObject(Handle, 0);
+  if (WaitResult = 0) or (WaitResult = $80) then begin Result := ''; Exit; end;
+  if WaitResult = $102 then Result := ServiceBusy
+  else Result := ServiceError('Cannot reserve the VHD Studio service');
+  CloseHandle(Handle);
+end;
+
+function StopServiceProcess(RemoveRegistration: Boolean): String;
+var
+  Requests, Startup: THandle;
+begin
+  Result := ReserveActivity('Global\VhdStudio.ServiceRequest', Requests);
+  if Result <> '' then Exit;
+  try
+    Result := ReserveActivity('Global\VhdStudio.StartupMount', Startup);
+    if Result <> '' then Exit;
+    try
+      Result := StopReservedService(RemoveRegistration);
+    finally
+      ReleaseActivityMutex(Startup);
+      CloseHandle(Startup);
+    end;
+  finally
+    ReleaseActivityMutex(Requests);
+    CloseHandle(Requests);
   end;
 end;
 

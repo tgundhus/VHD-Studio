@@ -92,9 +92,9 @@ renaming a locked `.vsux` to `.vhdx` does not unlock it.
    password in the masked prompt. Read-only mounting is available.
 3. When finished, click **Detach & lock**. After a successful Attach, VHD Studio remembers
    your unlock session so this action does not ask for the password again. If that session
-   is unavailable, the usual password prompt appears. The volumes must flush,
-   lock and dismount before the image is detached and masked. If a file is open, close it and
-   retry; there is no force-detach option for VSUX.
+   is unavailable, the usual password prompt appears. VHD Studio locks the volumes, flushes
+   writable volumes and dismounts them. It verifies detachment before restoring the mount lock.
+   If a file is open, close it and retry. VSUX has no force-detach option.
 
 The temporary unlock-session record is stored in your Windows user registry and protected
 with Windows user data protection. It contains a disk identity and a fingerprint of the disk's
@@ -142,12 +142,15 @@ signature before mounting.
 An unconfirmed session blocks protection, **Make self-contained** and conversion back to
 VHDX. Backup and explicit pending-log recovery remain available.
 
-Interactive **Attach** stops when it detects a pending log on a VSUX or ordinary VHDX image.
-By default it offers an explicit repair. VSUX also offers recovery to a full verified copy.
-This also applies when the failed attempt requested read-only attachment. Repair is a separate
-operation that requires consent and can write to the image. No read-only Attach silently
-replays the source log or retries as a read/write mount. Ordinary VHDX **Maintenance →
-Repair → Replay log** retains its full-backup option.
+Interactive **Attach** stops when it detects a pending log, even if you requested read-only
+attachment. For a local standalone VSUX or VHDX image, **Recover a VHDX copy…** is the
+default choice. It leaves the original unchanged. Review the destination and confirm recovery.
+After a successful replay, Attach tries once to mount the recovered copy read-only.
+
+Repairing the original requires separate consent. For an ordinary VHDX, **Maintenance →
+Repair → Replay log** offers a full backup and requires one in strict mode. After a repair
+in Maintenance, choose **Attach read-only** yourself. Use Maintenance for network images
+and `.avhdx` files.
 
 The main window checks for pending logs even on locked images and earlier VSUX images
 missing their original recovery file. The **Soft protection** drop-down and window offer
@@ -193,7 +196,8 @@ This conservative in-place route refuses differencing disks, invalid structures,
 than 16 MiB, metadata snapshots larger than 128 MiB, journal write targets outside the captured
 declared regions, and replay that would require extending the source file.
 
-**Recover a VHDX copy…** preserves the original VSUX.
+**Recover a VHDX copy…** preserves the original VSUX or VHDX. Use a detached standalone
+image. Copy recovery refuses differencing disks.
 
 1. Choose **New copy** and select a new local `.vhdx` destination. Allow room for the full
    file plus 256 MiB. Choose a folder on a separate physical disk without Windows Encrypting
@@ -207,8 +211,8 @@ declared regions, and replay that would require extending the source file.
    Replay cannot be paused. A clean header is required before read-only attachment.
    VHD Studio retains a completed copy if replay fails.
 
-After an interruption, reopen the original VSUX on the same PC and Windows account,
-choose **Recover a VHDX copy…** and check which files remain. Both images must be
+After an interruption, reopen the original image on the same PC and Windows account,
+click **Attach**, choose **Recover a VHDX copy…** and check which files remain. Both images must be
 detached. Keep the original, the copy and its `.vhdx.partial.resume` record in place.
 Restarting never starts replay.
 
@@ -221,10 +225,11 @@ Restarting never starts replay.
   the copy. **No** is the default and leaves the verified copy available for later.
 * Once replay has started, VHD Studio cannot resume it or replay that working copy again
   through this action. Keep the files for inspection. To retry recovery, use **New copy**
-  with the original VSUX and a fresh destination.
+  with the original image and a fresh destination.
 
-**The recovered VHDX is unprotected.** Keep it private. Replay changes the working copy,
-so Recovery Center does not save its pre-replay hash as a backup receipt.
+**A copy recovered from VSUX has no mount lock.** Keep it private. Recovery Center can
+show completed copy replays for both formats. Replay changes the working copy, so Recovery
+Center does not save its pre-replay hash as a backup receipt.
 
 Copy recovery needs no password or recovery file, just as standalone recovery can bypass the
 experimental mount lock. It does not remove embedded VSUX password metadata. A copy on another
@@ -251,6 +256,11 @@ Hardware**. Always wait for removal confirmation. Closing VHD Studio alone does 
 the disk.
 
 ### Detach refuses even after files are closed
+
+If Windows cannot lock a volume, VHD Studio can show up to five programs in your session
+that may still be using it. Save your work, close the relevant programs and Explorer windows,
+then retry **Detach & lock**. The list can be incomplete or unavailable. VHD Studio never
+closes other programs for you. Keep the drive connected until detachment and locking succeed.
 
 VHD Studio 5.2.2 and earlier could retain volume-inspection handles during main-window
 refreshes and block its own safe detach. Version 5.2.3 closes those inspection handles

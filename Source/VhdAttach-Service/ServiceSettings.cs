@@ -20,35 +20,91 @@ namespace VhdAttachCommon {
         private static readonly RegistryKey RootRegistryKey = Registry.LocalMachine;
         private static readonly string pathToVhdAttach = Path.Combine(AppContext.BaseDirectory, Branding.ApplicationExe);
 
+        // Serialize a saved-list change with the final startup check and provider attach.
+        internal static readonly object AutoAttachSync = new();
+
+        // Inspection and startup can use the readable entries. Editing the list or
+        // excluding a disk from dependency checks requires the entire list.
+        internal sealed record AutoAttachSettings(FileWithOptions[] Entries, string Error) {
+            internal FileWithOptions[] RequireComplete() => Error == null ? Entries : throw new IOException(Error);
+        }
+
+        internal static AutoAttachSettings ReadAutoAttachSettings() => ReadAutoAttachSettings(() => {
+            foreach (var path in new[] { RootSubkeyPath, Branding.LegacySettingsSubkeyPath }) {
+                using var key = RootRegistryKey.OpenSubKey(path);
+                var value = key?.GetValue("AutoAttachVhdList");
+                if (value == null) { continue; } // Fall back to VHD Attach 4.x only until first save.
+                return value as string[] ?? throw new IOException("AutoAttachVhdList must be a multi-string value.");
+            }
+            return [];
+        });
+
+        internal static AutoAttachSettings ReadAutoAttachSettings(Func<string[]> readLines) {
+            string[] lines;
+            try { lines = readLines(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
+                return new([], "Could not read the auto-mount list. " + ex.Message);
+            }
+            var files = new List<FileWithOptions>();
+            string error = null;
+            for (int i = 0; i < lines.Length; i++) {
+                if (string.IsNullOrWhiteSpace(lines[i])) { continue; }
+                try {
+                    var file = new FileWithOptions(lines[i]);
+                    if (string.IsNullOrWhiteSpace(file.FileName)) { throw new ArgumentException("Missing image path."); }
+                    files.Add(file);
+                } catch (Exception ex) when (ex is ArgumentException or FormatException) {
+                    error ??= $"Invalid auto-mount entry {i + 1}. {ex.Message} Windows startup skips invalid entries.";
+                }
+            }
+            return new(files.ToArray(), error);
+        }
 
         public static FileWithOptions[] AutoAttachVhdList {
-            get {
-                var lines = new List<string>();
-                foreach (var subkeyPath in new[] { RootSubkeyPath, Branding.LegacySettingsSubkeyPath }) { //falls back to VHD Attach 4.x list until first save
-                    using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(subkeyPath, false)) {
-                        var fileArray = rk?.GetValue("AutoAttachVhdList", null) as string[];
-                        if (fileArray != null) { lines.AddRange(fileArray); break; }
-                    }
-                }
-                var files = new List<FileWithOptions>();
-                foreach (var line in lines) {
-                    if (!string.IsNullOrEmpty(line.Trim())) {
-                        files.Add(new FileWithOptions(line));
-                    }
-                }
-                return files.ToArray();
-            }
+            get => ReadAutoAttachSettings().RequireComplete();
             set {
                 var lines = new List<string>();
                 foreach (var file in value) {
                     lines.Add(file.ToString());
                 }
-                using (RegistryKey rk = RootRegistryKey.CreateSubKey(RootSubkeyPath, RegistryKeyPermissionCheck.ReadWriteSubTree)) {
-                    if (rk != null) {
-                        rk.SetValue("AutoAttachVhdList", lines.ToArray(), RegistryValueKind.MultiString);
-                    }
+                lock (AutoAttachSync) {
+                    // File and share checks can take time. Do not overwrite a list
+                    // that became unreadable while the service was validating it.
+                    ReadAutoAttachSettings().RequireComplete();
+                    using var rk = RootRegistryKey.CreateSubKey(RootSubkeyPath, RegistryKeyPermissionCheck.ReadWriteSubTree);
+                    rk.SetValue("AutoAttachVhdList", lines.ToArray(), RegistryValueKind.MultiString);
                 }
             }
+        }
+
+        // One bounded snapshot for this boot. Status is informational only, never authorization.
+        internal static void SaveAutoAttachResults(IReadOnlyDictionary<string, string> results) {
+            try {
+                var lines = new List<string>();
+                foreach (var (file, result) in results) { lines.Add(file + "|" + result); }
+                using var rk = RootRegistryKey.CreateSubKey(RootSubkeyPath, RegistryKeyPermissionCheck.ReadWriteSubTree);
+                rk.SetValue("AutoAttachResults", lines.ToArray(), RegistryValueKind.MultiString);
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException) {
+                AuditLog.Failed("Save auto-mount results", Environment.MachineName, error);
+            }
+        }
+
+        internal static string[] GetAutoAttachResults() {
+            try {
+                using var rk = RootRegistryKey.OpenSubKey(RootSubkeyPath);
+                return rk?.GetValue("AutoAttachResults") as string[] ?? [];
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
+                return [];
+            }
+        }
+
+        internal static string FindAutoAttachResult(string[] lines, string fileName) {
+            if (lines == null) { return null; }
+            var prefix = fileName + "|";
+            foreach (var line in lines) {
+                if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { return line[prefix.Length..]; }
+            }
+            return null;
         }
 
 

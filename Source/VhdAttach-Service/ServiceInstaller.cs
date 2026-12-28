@@ -1,6 +1,5 @@
 using System;
 using System.ComponentModel;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using VhdAttachCommon;
@@ -14,8 +13,11 @@ namespace VhdAttachService {
     internal static class ServiceInstaller {
 
         public static void Install(string executablePath) {
-            RemoveLegacyService();
-            StopIfRunning(Branding.ServiceName);
+            using (ServiceActivity.ReserveForUpdate(ServiceActivity.Request))
+            using (ServiceActivity.ReserveForUpdate(ServiceActivity.Startup)) {
+                RemoveLegacyService();
+                StopIfRunning(Branding.ServiceName);
+            }
 
             var scm = NativeMethods.OpenSCManager(null, null, NativeMethods.SC_MANAGER_ALL_ACCESS);
             if (scm == IntPtr.Zero) { throw new Win32Exception(); }
@@ -53,6 +55,8 @@ namespace VhdAttachService {
         /// Returns false if the service did not exist.
         /// </summary>
         public static bool Uninstall() {
+            using var requests = ServiceActivity.ReserveForUpdate(ServiceActivity.Request);
+            using var startup = ServiceActivity.ReserveForUpdate(ServiceActivity.Startup);
             RemoveLegacyService();
             return Delete(Branding.ServiceName);
         }
@@ -84,7 +88,8 @@ namespace VhdAttachService {
         }
 
         /// <summary>
-        /// Stops the service and waits until its process has really exited (a "stopped" service can still hold its files).
+        /// Stop only the registered service. Setup handles old hung processes after
+        /// verifying their installed path. A matching process name is insufficient.
         /// </summary>
         private static void StopIfRunning(string serviceName) {
             try {
@@ -94,18 +99,8 @@ namespace VhdAttachService {
                         sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
                     }
                 }
-            } catch (InvalidOperationException) {
-            } catch (System.ServiceProcess.TimeoutException) { }
-
-            var self = Environment.ProcessId;
-            foreach (var process in System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Branding.ServiceExe))) {
-                using (process) {
-                    if (process.Id == self) { continue; }
-                    try {
-                        if (!process.WaitForExit(15000)) { process.Kill(); process.WaitForExit(5000); } //last resort; the service is already stopped
-                    } catch (InvalidOperationException) {
-                    } catch (System.ComponentModel.Win32Exception) { }
-                }
+            } catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 1060 }) {
+                // The service is missing. All other failures, including a timeout, defer the update.
             }
         }
 

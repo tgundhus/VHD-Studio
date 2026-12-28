@@ -16,12 +16,16 @@ using VhdAttachCommon;
 namespace VhdAttach {
     internal static class App {
 
-        [STAThread]
-        static void Main() {
-            bool createdNew;
+        // Setup checks this shared marker before replacing application files.
+        internal static Mutex ProtectSetup() {
             var mutexSecurity = new MutexSecurity();
             mutexSecurity.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), MutexRights.FullControl, AccessControlType.Allow));
-            using (var setupMutex = MutexAcl.Create(false, @"Global\VhdStudio", out createdNew, mutexSecurity)) { //used by setup to detect running instances
+            return MutexAcl.Create(false, @"Global\VhdStudio", out _, mutexSecurity);
+        }
+
+        [STAThread]
+        static void Main() {
+            using (var setupMutex = ProtectSetup()) {
                 System.Windows.Forms.Application.SetHighDpiMode(HighDpiMode.SystemAware);
                 System.Windows.Forms.Application.EnableVisualStyles();
                 System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
@@ -49,6 +53,26 @@ namespace VhdAttach {
                     return;
                 }
                 if (TryRunVsuxOperation()) { return; }
+                if (args.ContainsKey("Options")) {
+                    using var options = new SettingsForm { StartPosition = FormStartPosition.CenterScreen };
+                    options.ShowDialog();
+                    return;
+                }
+                if (args.ContainsKey("WslCleanup")) {
+                    Environment.ExitCode = WslCleanupForm.RunHelper(Environment.GetCommandLineArgs());
+                    return;
+                }
+                if (args.ContainsKey("Temporary")) {
+                    var paths = args.GetValues("");
+                    if (!Ui.IsElevated || paths.Length > 1) {
+                        Medo.MessageBox.ShowError(null, "Open Tools → Temporary writable disk in VHD Studio to request administrator approval.");
+                        Environment.ExitCode = 1;
+                        return;
+                    }
+                    using var temporary = new TemporaryDiskForm(paths.Length == 0 ? null : paths[0].TrimEnd('"'));
+                    temporary.ShowDialog();
+                    return;
+                }
 
                 var explorer = args.ContainsKey("Explorer")
                     ? ExplorerSettings.ResolveLaunch(Environment.GetCommandLineArgs(), ServiceSettings.DefaultVhdAction, ServiceSettings.DefaultIsoAction)
@@ -57,7 +81,7 @@ namespace VhdAttach {
 
                 if (Medo.Application.Args.Current.ContainsKey("DiskManager")) {
                     var diskNumber = Medo.Application.Args.Current.GetValue("Disk", -1);
-                    Application.Run(new Storage.DiskManagerForm((diskNumber >= 0) ? diskNumber : (int?)null) { StartPosition = FormStartPosition.CenterScreen });
+                    Application.Run(new Storage.DiskManagerForm(diskNumber >= 0 ? diskNumber : null, args.GetValue("DiskImage")) { StartPosition = FormStartPosition.CenterScreen });
                     return;
                 }
 
@@ -177,16 +201,25 @@ namespace VhdAttach {
                     return true;
                 }
             }
+            Guid? expectedDiskId = null;
+            if (Medo.Application.Args.Current.ContainsKey("ExpectedDiskId")) {
+                if (!expected.HasValue || !Guid.TryParseExact(Medo.Application.Args.Current.GetValue("ExpectedDiskId", ""), "D", out var id) || id == Guid.Empty) {
+                    Medo.MessageBox.ShowError(null, "Invalid disk identity for VSUX removal.");
+                    Environment.ExitCode = 1;
+                    return true;
+                }
+                expectedDiskId = id;
+            }
             var resumeCopy = Medo.Application.Args.Current.ContainsKey("ResumeCopy");
             var continueVerified = Medo.Application.Args.Current.ContainsKey("ContinueVerified");
             if ((resumeCopy || continueVerified) && (operation != "Recover" || (resumeCopy && continueVerified))) {
-                Medo.MessageBox.ShowError(null, "Select just one resume mode for VSUX recovery.");
+                Medo.MessageBox.ShowError(null, "Select just one resume mode for copy recovery.");
                 Environment.ExitCode = 1;
                 return true;
             }
             var result = VsuxForm.RunOperation(null, operation, files[0].TrimEnd('\"'),
                 Medo.Application.Args.Current.ContainsKey("readonly"), hasDestination ? files[1].TrimEnd('\"') : null,
-                sizeInBytes, Medo.Application.Args.Current.ContainsKey("fixed"), Medo.Application.Args.Current.ContainsKey("singlepartition"), expected, resumeCopy, continueVerified);
+                sizeInBytes, Medo.Application.Args.Current.ContainsKey("fixed"), Medo.Application.Args.Current.ContainsKey("singlepartition"), expected, resumeCopy, continueVerified, expectedDiskId);
             Environment.ExitCode = result == DialogResult.OK ? 0 : result == DialogResult.Cancel ? 2 : result == DialogResult.Retry ? 3 : 1;
             return true;
         }

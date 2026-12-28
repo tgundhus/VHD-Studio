@@ -47,6 +47,11 @@ jobs:
         shell: pwsh
         run: ./Setup/Publish.ps1   # hosted runners are elevated, so the Elevated tests run on real virtual disks
 
+      - name: Check CLI, MCP and scheduled maintenance plans without disk changes
+        if: ${{ !inputs.installerOnly }}
+        shell: pwsh
+        run: ./Source/VhdStudio.Automation/Smoke-Test.ps1 -Executable ./Publish/VhdStudio/VhdStudio.Automation.exe
+
       - name: Publish regular installer (installer-only manual run)
         if: ${{ inputs.installerOnly }}
         shell: pwsh

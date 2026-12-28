@@ -261,6 +261,19 @@ try {
     if (-not $hung.HasExited) { throw 'The hung service process survived the upgrade.' }
     if ($unrelated.HasExited) { throw 'The installer killed an unrelated process with the same filename.' }
 
+    # A live operation must defer setup before even requesting service stop.
+    # Exercise the real installer with the startup slot occupied, without touching a disk.
+    $before = Wait-ServiceState 'Running'
+    $startup = [Threading.Mutex]::new($false, 'Global\VhdStudio.StartupMount')
+    try {
+        if (-not $startup.WaitOne(0)) { throw 'Unexpected concurrent startup mount in the installer fixture.' }
+        try {
+            Invoke-Bounded $RegularInstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR=' + $appDirectory), ('/LOG=' + (Join-Path $ResultsDirectory 'upgrade-busy.log'))) -ExpectedExit 7
+            $after = Get-ServiceRecord
+            if ($after.State -ne 'Running' -or $after.ProcessId -ne $before.ProcessId) { throw 'Upgrade stopped a busy service.' }
+        } finally { $startup.ReleaseMutex() }
+    } finally { $startup.Dispose() }
+
     Set-ExplorerDefaultFixture 'Windows.VhdFile' 'VhdStudio-Maintain'
     Set-ExplorerDefaultFixture 'Windows.IsoFile' 'mount'
     Set-AssociationFixture '.vhd' 'VhdAttachFile'

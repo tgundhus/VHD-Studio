@@ -17,6 +17,7 @@ namespace VhdAttachCommon {
 
         public const string PipeName = "VhdStudio-Commands";
         public const string PacketProduct = "VhdStudio";
+        public const string AutomationProtocol = "vhdx-workspaces-v2";
 
         public const string SettingsSubkeyPath = @"Software\xGND Software\VHD Studio"; //HKCU settings use the same path (AssemblyCompany\Product)
         public const string LegacySettingsSubkeyPath = @"Software\Josip Medved\VHD Attach";

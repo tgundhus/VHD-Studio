@@ -32,7 +32,7 @@ namespace VhdAttachCommon {
         /// True if the destination volume has room for a copy of the file (plus a safety margin).
         /// </summary>
         public static bool HasRoomFor(string fileName, string destinationPath, out long required, out long available) {
-            required = new FileInfo(fileName).Length + SafetyMargin;
+            required = checked(new FileInfo(fileName).Length + SafetyMargin);
             available = GetFreeSpace(destinationPath);
             return available >= required;
         }
@@ -405,8 +405,17 @@ namespace VhdAttachCommon {
         }
         public static long GetFreeSpace(string path) {
             var directory = Directory.Exists(path) ? path : Path.GetDirectoryName(Path.GetFullPath(path));
-            if (!NativeMethods.GetDiskFreeSpaceEx(directory, out var available, out _, out _)) { return long.MaxValue; } //unknown: let the copy itself fail if full
-            return (long)available;
+            if (!Path.EndsInDirectorySeparator(directory)) { directory += Path.DirectorySeparatorChar; }
+            var success = NativeMethods.GetDiskFreeSpaceEx(directory, out var available, out _, out _);
+            return ConfirmFreeSpace(success, available, Marshal.GetLastWin32Error());
+        }
+
+        internal static long ConfirmFreeSpace(bool success, ulong available, int error) {
+            if (!success) {
+                var cause = new Win32Exception(error);
+                throw new IOException("Windows could not verify available disk space. Check the drive and try again. " + cause.Message, cause);
+            }
+            return checked((long)available);
         }
 
 

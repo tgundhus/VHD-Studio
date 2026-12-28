@@ -53,8 +53,37 @@ function Send-Request($Process, [int] $Id, [string] $Method, $Parameters) {
 }
 
 try {
+    $schedule = Join-Path (Split-Path -Parent $testExecutable) 'Schedule-Maintenance.ps1'
+    $task = @{ Root = $scratch; BackupRoot = $scratch; Image = 'test space.vhdx'; ExpectedImageId = [guid]::NewGuid(); DailyAt = '02:30' }
+    $compact = & $schedule @task -Operation Compact -ZeroOnly -WhatIf
+    $backup = & $schedule @task -Operation Backup -WhatIf
+    if (!$compact.Preview.dryRun -or !$compact.Preview.zeroOnly -or !$compact.Preview.backupPath -or
+        $compact.Preview.expectedImageId -ne $task.ExpectedImageId -or $compact.Options -contains '--allow-write' -or
+        $backup.Preview.requestId -eq $compact.Preview.requestId -or !$backup.Preview.destination) {
+        throw 'Scheduled maintenance must keep the original selection, plan first and use a unique new backup.'
+    }
+    $refused = $false
+    try { & $schedule @task -Operation Backup -ZeroOnly -WhatIf } catch { $refused = $true }
+    if (!$refused) { throw 'Backup accepted a compact-only option.' }
+    $task.Remove('DailyAt')
+    $pin = 'C' * 64
+    $pinned = & $schedule @task -Operation Compact -Run -ExpectedSelection $pin -WhatIf
+    if ($pinned.Preview.expectedSelection -ne $pin -or !$pinned.Preview.dryRun) { throw 'Scheduled run lost its pinned selection.' }
+    $refused = $false
+    try { & $schedule @task -Operation Backup -Preview } catch { $refused = $_.Exception.Message -like 'Maintenance preflight failed.*' }
+    if (!$refused -or (Test-Path -LiteralPath (Join-Path $scratch '.vhdstudio-operations'))) {
+        throw 'Missing scheduled image must fail preview without creating a journal.'
+    }
     $capabilities = Invoke-Cli @('capabilities')
-    if ($capabilities.ExitCode -ne 0 -or !$capabilities.Json.success -or $capabilities.Json.data.operations.Count -ne 6) { throw 'CLI capabilities failed.' }
+    if ($capabilities.ExitCode -ne 0 -or !$capabilities.Json.success -or $capabilities.Json.data.operations.Count -ne 12) { throw 'CLI capabilities failed.' }
+    $pending = Invoke-Cli @('--root', $scratch, 'operation_pending') '{"path":"unused.vhdx"}'
+    if ($pending.ExitCode -ne 0 -or $pending.Json.data.requests.Count -ne 0) { throw 'Pending request discovery failed.' }
+    $badOperation = Invoke-Cli @('--root', $scratch, 'image_nonexistent')
+    if ($badOperation.ExitCode -ne 2 -or $badOperation.Json.error.code -ne 'invalid_argument') { throw 'Unknown commands must be reported as input errors.' }
+    $plan = Invoke-Cli @('--root', $scratch, '--progress', 'image_backup') '{"path":"missing.vhdx","destination":"copy.vhdx"}'
+    if ($plan.Json.error.code -ne 'not_found' -or (Get-ChildItem -Force -LiteralPath $scratch)) { throw 'Maintenance must default to a dry run without writing a journal.' }
+    $blocked = Invoke-Cli @('--root', $scratch, '--allow-write', 'image_compact') '{"path":"unused.vhdx","backupPath":"backup.vhdx","dryRun":false}'
+    if ($blocked.Json.error.code -ne 'approval_required') { throw 'Maintenance ran without its own grant.' }
     $badInput = Invoke-Cli @('--root', $scratch, 'image_list') '['
     if ($badInput.ExitCode -ne 2 -or $badInput.Json.success -or $badInput.Json.error.code -ne 'invalid_argument') { throw 'Malformed JSON was not rejected as structured CLI error.' }
     $tooLarge = Invoke-Cli @('--root', $scratch, 'image_list') (' ' * 65537)
@@ -72,13 +101,19 @@ try {
         $server.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
         $server.StandardInput.Flush()
         $tools = Send-Request $server 2 'tools/list' @{}
-        if ($tools.result.tools.Count -ne 6) { throw 'MCP tool catalog is incomplete.' }
+        if ($tools.result.tools.Count -ne 11 -or $tools.result.tools.name -contains 'operation_reconcile') { throw 'Unexpected MCP tool catalog.' }
+        foreach ($name in 'image_compact', 'image_resize', 'image_backup', 'image_convert') {
+            $tool = $tools.result.tools | Where-Object name -eq $name
+            if ($tool.inputSchema.properties.dryRun.default -ne $true -or $tool.inputSchema.properties.progress) { throw "$name schema failed." }
+        }
         $attached = $tools.result.tools | Where-Object name -eq 'image_attach'
         if ($attached.inputSchema.properties.readOnly.default -ne $true) { throw 'MCP attach schema does not default to read-only.' }
         $listed = Send-Request $server 3 'tools/call' @{ name = 'image_list'; arguments = @{} }
         if ($listed.result.isError -or !$listed.result.structuredContent.success) { throw 'MCP image_list failed.' }
         $denied = Send-Request $server 4 'tools/call' @{ name = 'image_create'; arguments = @{ path = 'refused.vhdx'; sizeBytes = 67108864 } }
         if (!$denied.result.isError -or $denied.result.structuredContent.success -or (Test-Path -LiteralPath (Join-Path $scratch 'refused.vhdx'))) { throw 'MCP mutation was not refused without --allow-write.' }
+        $backup = Send-Request $server 5 'tools/call' @{ name = 'image_backup'; arguments = @{ path = 'missing.vhdx'; destination = 'copy.vhdx' } }
+        if ($backup.result.structuredContent.error.code -ne 'not_found') { throw 'MCP backup planning failed.' }
         $server.StandardInput.Close()
         if (!$server.WaitForExit(15000)) { throw 'MCP did not exit after stdin closed.' }
         if ($server.ExitCode -ne 0) { throw ('MCP exited with an error: ' + $errors.GetAwaiter().GetResult()) }
@@ -97,7 +132,7 @@ try {
         $discovery = Send-Request $modern 1 'server/discover' @{ _meta = $metadata }
         if ($discovery.result.supportedVersions -notcontains '2026-07-28') { throw 'Modern MCP discovery failed.' }
         $modernTools = Send-Request $modern 2 'tools/list' @{ _meta = $metadata }
-        if ($modernTools.result.resultType -ne 'complete' -or $modernTools.result.tools.Count -ne 6) { throw 'Modern MCP tool listing failed.' }
+        if ($modernTools.result.resultType -ne 'complete' -or $modernTools.result.tools.Count -ne 11) { throw 'Modern MCP tool listing failed.' }
         $modernList = Send-Request $modern 3 'tools/call' @{ _meta = $metadata; name = 'image_list'; arguments = @{} }
         if ($modernList.result.isError -or !$modernList.result.structuredContent.success) { throw 'Modern MCP image_list failed.' }
         $modern.StandardInput.Close()

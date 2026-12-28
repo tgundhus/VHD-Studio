@@ -16,6 +16,7 @@ namespace VhdAttachService {
         public static void Start() {
             if (_thread != null) { return; }
 
+            ServiceActivity.Start();
             _cancelEvent = new ManualResetEvent(false);
             _thread = new Thread(Run);
             _thread.Name = "Service";
@@ -24,10 +25,17 @@ namespace VhdAttachService {
             Debug.WriteLine("Service thread started.");
         }
 
-        public static void Stop() {
+        public static void Stop(Action requestMoreTime = null) {
             Debug.WriteLine("Service thread stopping...");
+            if (_thread == null) { return; }
+            var idle = ServiceActivity.Current.StopAndWait(0);
+            _cancelEvent.Set();
+            while (!idle) {
+                requestMoreTime?.Invoke();
+                idle = ServiceActivity.Current.StopAndWait(2000);
+            }
+            // Only the idle pipe and final startup status reporting can remain now.
             try {
-                _cancelEvent.Set();
                 PipeServer.Pipe.Close();
                 NativeMethods.DeleteFile(PipeServer.Pipe.FullPipeName); //I have no idea why exactly this unblocks ConnectNamedPipe...
                 if (!_thread.Join(5000)) { //Thread.Abort does not exist on .NET; the thread is a background thread and ends with the process
@@ -35,13 +43,15 @@ namespace VhdAttachService {
                 }
                 _thread = null;
             } catch { }
-            Debug.WriteLine("Service thread stoped.");
+            Debug.WriteLine("Service thread stopped.");
         }
 
         private static void Run() {
             try {
                 AuditLog.Succeeded("Service started", Environment.MachineName); //creates the protected log folder as early as possible
-                ThreadPool.QueueUserWorkItem(new WaitCallback(RunAttachAutomatics));
+                var cancel = _cancelEvent;
+                var startup = new Thread(() => RunAttachAutomatics(cancel)) { Name = "Auto-mount", IsBackground = true };
+                startup.Start();
 
                 try {
                     PipeServer.Start();
@@ -62,6 +72,9 @@ namespace VhdAttachService {
                 } finally {
                     Debug.WriteLine("AppServiceThread.Run: Finally.");
                     PipeServer.Stop();
+                    // Stop waits for all admitted disk work. Give a cancelled wait time
+                    // to record its final status before the process exits as well.
+                    if (cancel.WaitOne(0)) { startup.Join(); }
                 }
 
             } catch (ThreadAbortException) {
@@ -74,7 +87,12 @@ namespace VhdAttachService {
         /// disks keep their state: attachments survive service restarts (permanent lifetime), and disks the
         /// user detached on purpose must not reappear.
         /// </summary>
-        private static void RunAttachAutomatics(Object stateInfo) {
+        private static void RunAttachAutomatics(WaitHandle cancel) {
+            try { RunStartup(cancel); }
+            catch (Exception error) { AuditLog.Failed("Auto-attach startup", Environment.MachineName, error); }
+        }
+
+        private static void RunStartup(WaitHandle cancel) {
             var bootTime = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
             var lastRun = ServiceSettings.LastAutoAttachBoot;
             if ((lastRun != null) && (Math.Abs((bootTime - lastRun.Value).TotalMinutes) < 2)) {
@@ -83,44 +101,35 @@ namespace VhdAttachService {
             }
             ServiceSettings.LastAutoAttachBoot = bootTime;
 
-            var todoList = new List<FileWithOptions>(ServiceSettings.AutoAttachVhdList);
-            var failedList = new List<FileWithOptions>();
-
-            for (int i = 0; i < 5; i++) {
-                AttachAutomatics(todoList, failedList);
-                if (failedList.Count == 0) { break; } //no failed
-                todoList.Clear();
-                todoList.AddRange(failedList); //repeat only failed
-                failedList.Clear();
-                Thread.Sleep(1000 + i * 2 * 1000); //give it a bit more time
+            var settings = ServiceSettings.ReadAutoAttachSettings();
+            if (settings.Error != null) {
+                AuditLog.Failed("Auto-mount settings", Environment.MachineName, new System.IO.IOException(settings.Error));
             }
-        }
-
-        private static void AttachAutomatics(List<FileWithOptions> todoList, List<FileWithOptions> failedList) {
-            foreach (var fwo in todoList) {
-                if (VsuxGuard.IsVsux(fwo.FileName)) {
-                    AuditLog.Succeeded("Auto-attach skipped", fwo.FileName, "VSUX requires an interactive password prompt.");
-                    continue;
+            var queue = new AutoAttachQueue(settings.Entries, Environment.TickCount64 + 1000);
+            var results = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            while (queue.Take(Environment.TickCount64, out var request, out var delay)) {
+                using var operation = cancel.WaitOne(delay) ? null : ServiceActivity.TryBeginStartup();
+                if (operation == null) {
+                    queue.Interrupt(request, results);
+                    ServiceSettings.SaveAutoAttachResults(results);
+                    return;
                 }
+                var file = request.File;
+                string status;
                 try {
-                    Thread.Sleep(1000); //a bit of breather
-                    if (VirtualDiskImage.IsAttached(fwo.FileName)) { //e.g. first start after installing over an older version
-                        AuditLog.Succeeded("Auto-attach", fwo.ToString(), "already attached");
-                        continue;
-                    }
-                    AuditLog.Started("Auto-attach", fwo.ToString());
-                    if (!AttachHelper.TryAutoAttach(fwo, out var reason)) {
-                        AuditLog.Succeeded("Auto-attach skipped", fwo.FileName, reason);
-                        continue;
-                    }
-                    AuditLog.Succeeded("Auto-attach", fwo.ToString());
-
+                    AuditLog.Started("Auto-attach", file.ToString());
+                    var outcome = request.Attempt(() => ServiceSettings.ReadAutoAttachSettings().Entries,
+                        VirtualDiskImage.IsAttached, AttachHelper.IsStartupFolderMounted);
+                    status = outcome.Status;
+                    AuditLog.Succeeded(outcome.Attached ? "Auto-attach" : "Auto-attach skipped", file.FileName, status);
                 } catch (Exception ex) {
-                    if (failedList != null) { failedList.Add(fwo); }
-                    Trace.TraceError("E: Cannot attach file \"" + fwo.FileName + "\". " + ex.Message);
-                    AuditLog.Failed("Auto-attach", fwo.ToString(), ex);
-                    Medo.Diagnostics.ErrorReport.SaveToTemp(ex, fwo.FileName);
+                    bool retry = queue.Retry(request, Environment.TickCount64, ex);
+                    status = (retry ? "Retrying · " : "Failed · ") + ex.Message;
+                    Trace.TraceError("E: Cannot attach file \"" + file.FileName + "\". " + ex.Message);
+                    AuditLog.Failed("Auto-attach", file.ToString(), ex);
                 }
+                results[file.FileName] = $"{status} · {DateTime.UtcNow:u}";
+                ServiceSettings.SaveAutoAttachResults(results);
             }
         }
 

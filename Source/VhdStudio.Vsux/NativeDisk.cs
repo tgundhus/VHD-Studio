@@ -248,7 +248,8 @@ internal static class NativeDisk {
             Thread.Sleep(200);
         }
         throw new Win32Exception(lastError,
-            $"Lock {volumeName} (Windows error {lastError}: {new Win32Exception(lastError).Message}). Close files and Explorer windows using this disk, then retry.");
+            $"Lock {volumeName} (Windows error {lastError}: {new Win32Exception(lastError).Message}). Close files and Explorer windows using this disk, then retry."
+            + VhdAttachCommon.VolumeUsage.Describe(string.Join(",", VhdAttachCommon.VolumeUsage.Query(volume))));
     }
 
     private static uint DependencyCount(SafeFileHandle handle, uint flags) {

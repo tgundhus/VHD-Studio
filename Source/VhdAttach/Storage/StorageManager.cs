@@ -14,6 +14,7 @@ namespace VhdAttach.Storage {
     internal sealed class DiskInfo {
         public int Number { get; set; }
         public string FriendlyName { get; set; }
+        public string Model { get; set; }
         public string Location { get; set; }
         public long Size { get; set; }
         public long AllocatedSize { get; set; }
@@ -102,6 +103,7 @@ namespace VhdAttach.Storage {
                         list.Add(new DiskInfo {
                             Number = Convert.ToInt32(mo["Number"], CultureInfo.InvariantCulture),
                             FriendlyName = (mo["FriendlyName"] as string)?.Trim(),
+                            Model = (mo["Model"] as string)?.Trim(),
                             Location = mo["Location"] as string,
                             Size = ToLong(mo["Size"]),
                             AllocatedSize = ToLong(mo["AllocatedSize"]),
@@ -231,7 +233,7 @@ namespace VhdAttach.Storage {
         /// </summary>
         public static DiskInfo Revalidate(DiskInfo confirmed) {
             var fresh = GetDisks().FirstOrDefault(d => d.ObjectPath == confirmed.ObjectPath);
-            if ((fresh == null) || (fresh.Number != confirmed.Number) || (fresh.Size != confirmed.Size) || (fresh.IsVirtual != confirmed.IsVirtual)
+            if ((fresh == null) || (fresh.Number != confirmed.Number) || (fresh.Size != confirmed.Size) || (fresh.IsVirtual != confirmed.IsVirtual) || (fresh.Model != confirmed.Model)
                 || !string.Equals(fresh.Location, confirmed.Location, StringComparison.OrdinalIgnoreCase) || !string.Equals(fresh.SerialNumber, confirmed.SerialNumber, StringComparison.Ordinal)) {
                 throw new InvalidOperationException("The disk changed since the list was loaded (it may have been detached, replaced or renumbered). Nothing was changed. Refresh and try again.");
             }
@@ -240,7 +242,7 @@ namespace VhdAttach.Storage {
 
         public static PartitionInfo Revalidate(DiskInfo disk, PartitionInfo confirmed) {
             var fresh = GetPartitions(disk.Number).FirstOrDefault(p => p.ObjectPath == confirmed.ObjectPath);
-            if ((fresh == null) || (fresh.PartitionNumber != confirmed.PartitionNumber) || (fresh.Offset != confirmed.Offset) || (fresh.Size != confirmed.Size)) {
+            if ((fresh == null) || (fresh.DiskNumber != confirmed.DiskNumber) || (fresh.PartitionNumber != confirmed.PartitionNumber) || (fresh.Offset != confirmed.Offset) || (fresh.Size != confirmed.Size)) {
                 throw new InvalidOperationException("The partition changed since the list was loaded. Nothing was changed. Refresh and try again.");
             }
             return fresh;
@@ -393,26 +395,62 @@ namespace VhdAttach.Storage {
         /// <summary>
         /// Sends TRIM/unmap for free space so a following compact can release it (Optimize-Volume -ReTrim).
         /// </summary>
-        public static void RetrimVolume(PartitionInfo partition) {
-            var volumePath = partition.VolumeObjectPath ?? GetVolumePath(partition);
-            if (volumePath == null) { throw new InvalidOperationException("Partition has no volume."); }
+        public static void RetrimVolume(DiskInfo disk, PartitionInfo partition) {
+            var volumePath = RevalidateVolume(disk, partition, forChange: true);
             Invoke(volumePath, "Optimize", p => p["ReTrim"] = true);
         }
 
         /// <summary>
-        /// Scans the file system for errors (Repair-Volume -Scan) or fixes them online (-SpotFix).
+        /// Checks a file system (Repair-Volume -Scan) or runs a targeted repair (-SpotFix).
         /// </summary>
-        public static string RepairVolume(PartitionInfo partition, bool fix) {
-            var volumePath = partition.VolumeObjectPath ?? GetVolumePath(partition);
-            if (volumePath == null) { throw new InvalidOperationException("Partition has no volume."); }
-            var result = Invoke(volumePath, "Repair", p => { if (fix) { p["SpotFix"] = true; } else { p["Scan"] = true; } }, allowNonZero: true);
-            var code = Convert.ToUInt32(result["ReturnValue"], CultureInfo.InvariantCulture);
-            switch (code) {
-                case 0: return "No errors found.";
-                case 1: return "Errors were found and fixed.";
-                case 2: return "Errors were found; run Fix (spot fix) or an offline scan.";
-                default: throw new InvalidOperationException(GetErrorText(code, result));
+        public static string RepairVolume(DiskInfo disk, PartitionInfo partition, bool fix) {
+            var volumePath = RevalidateVolume(disk, partition, forChange: fix);
+            using var result = Invoke(volumePath, "Repair", p => p[fix ? "SpotFix" : "Scan"] = true);
+            return RepairStatus(result["Output"]);
+        }
+
+        private static string RevalidateVolume(DiskInfo disk, PartitionInfo partition, bool forChange) {
+            disk = Revalidate(disk);
+            return ConfirmVolume(disk, partition, Revalidate(disk, partition), forChange);
+        }
+
+        internal static string ConfirmVolume(DiskInfo disk, PartitionInfo confirmed, PartitionInfo fresh, bool forChange) {
+            if (string.IsNullOrWhiteSpace(confirmed.VolumeObjectPath)
+                || !string.Equals(fresh.VolumeObjectPath, confirmed.VolumeObjectPath, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(fresh.VolumeGuidPath, confirmed.VolumeGuidPath, StringComparison.OrdinalIgnoreCase)) {
+                throw new InvalidOperationException("The volume changed or could not be identified. Refresh and try again.");
             }
+            if (forChange) {
+                EnsureModifiable(disk, fresh);
+                if (disk.IsOffline || fresh.IsOffline || disk.IsReadOnly || fresh.IsReadOnly) {
+                    throw new InvalidOperationException("The disk or partition is offline or read-only. No changes were made.");
+                }
+            }
+            return fresh.VolumeObjectPath;
+        }
+
+        // MSFT_Volume.Repair reports the filesystem result in Output, using
+        // Volume.RepairStatus from Windows' Storage\Volume.cdxml. Invoke checks ReturnValue.
+        internal static string RepairStatus(object output) {
+            if (output == null) { throw new InvalidOperationException("Windows did not report a file system result."); }
+            var code = Convert.ToUInt32(output, CultureInfo.InvariantCulture);
+            return code switch {
+                0 or 4 => "No errors found.",
+                1 => "Errors were found and fixed.",
+                2 => "Windows fixed minor errors or performed cleanup.",
+                3 => throw new InvalidOperationException("Windows could not repair the file system."),
+                5 => "Windows fixed errors online.",
+                6 => "Windows fixed some errors online. Run spot fix for the remaining errors.",
+                7 => "Errors found. Run spot fix.",
+                8 or 12 => throw new InvalidOperationException("Windows could not finish the scan. Try scanning again."),
+                9 => throw new InvalidOperationException("A scan is already running. Wait for it to finish."),
+                10 => throw new InvalidOperationException("Windows could not take a volume snapshot. Try scanning again."),
+                11 => throw new InvalidOperationException("The volume snapshot failed. An offline scan is required."),
+                13 => "Windows requires an offline scan and repair.",
+                15 => "Windows found allocated space that is no longer in use.",
+                16 => "Windows recovered allocated space that was no longer in use.",
+                _ => throw new InvalidOperationException($"Windows returned an unknown file system result ({code})."),
+            };
         }
 
         #endregion
@@ -470,7 +508,7 @@ namespace VhdAttach.Storage {
             return GetPartitions(partition.DiskNumber).FirstOrDefault(x => x.PartitionNumber == partition.PartitionNumber)?.VolumeObjectPath;
         }
 
-        private static ManagementBaseObject Invoke(string objectPath, string method, Action<ManagementBaseObject> fill, bool allowNonZero = false) {
+        private static ManagementBaseObject Invoke(string objectPath, string method, Action<ManagementBaseObject> fill) {
             using (var mo = new ManagementObject(GetScope(), new ManagementPath(objectPath), null)) {
                 var input = mo.GetMethodParameters(method);
                 fill?.Invoke(input);
@@ -480,16 +518,21 @@ namespace VhdAttach.Storage {
                 } catch (ManagementException ex) when (ex.ErrorCode == ManagementStatus.AccessDenied) {
                     throw new UnauthorizedAccessException("Administrator rights are required for this operation.", ex);
                 }
-                var code = Convert.ToUInt32(result["ReturnValue"] ?? 0u, CultureInfo.InvariantCulture);
-                if ((code != 0) && !allowNonZero) { throw new InvalidOperationException(GetErrorText(code, result)); }
+                CheckMethodResult(result?["ReturnValue"], result);
                 return result;
             }
+        }
+
+        internal static void CheckMethodResult(object returnValue, ManagementBaseObject result = null) {
+            if (returnValue == null) { throw new InvalidOperationException("Windows did not report whether the storage operation succeeded."); }
+            var code = Convert.ToUInt32(returnValue, CultureInfo.InvariantCulture);
+            if (code != 0) { throw new InvalidOperationException(GetErrorText(code, result)); }
         }
 
         private static string GetErrorText(uint code, ManagementBaseObject result) {
             string extended = null;
             try {
-                if (result["ExtendedStatus"] is ManagementBaseObject status) { extended = status["Message"] as string; }
+                if (result?["ExtendedStatus"] is ManagementBaseObject status) { extended = status["Message"] as string; }
             } catch (ManagementException) { }
             if (!string.IsNullOrEmpty(extended)) { return extended; }
             switch (code) {

@@ -21,7 +21,7 @@ namespace VhdAttachService {
 
         protected override void OnStop() {
             Debug.WriteLine("AppService : Stop requested.");
-            Service.Stop();
+            Service.Stop(() => RequestAdditionalTime(10000));
         }
 
     }

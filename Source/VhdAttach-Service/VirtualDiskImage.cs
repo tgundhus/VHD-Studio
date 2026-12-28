@@ -43,6 +43,8 @@ namespace VhdAttachCommon {
         public string AttachedPath { get; set; }
         /// <summary>Native attachment query result, captured with this snapshot (55 means detached).</summary>
         public int AttachedPathError { get; set; }
+        /// <summary>Only an explicit device-absent result establishes detachment.</summary>
+        internal bool? Attached => VirtualDiskImage.AttachmentState(AttachedPathError, AttachedPath, IsLoaded);
         public bool? ParentResolved { get; set; }
         public IList<string> ParentLocations { get; } = new List<string>();
         public Guid? ParentIdentifier { get; set; }
@@ -84,7 +86,7 @@ namespace VhdAttachCommon {
                 opened = Open(fileName, NativeMethods.VIRTUAL_DISK_ACCESS_GET_INFO | NativeMethods.VIRTUAL_DISK_ACCESS_DETACH, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NONE, 1);
             } catch (Exception ex) when (!(ex is FileNotFoundException)) {
                 try { //differencing disk whose parent is missing or does not match: open the child alone
-                    opened = Open(fileName, NativeMethods.VIRTUAL_DISK_ACCESS_GET_INFO, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, 1);
+                    opened = Open(fileName, NativeMethods.VIRTUAL_DISK_ACCESS_GET_INFO | NativeMethods.VIRTUAL_DISK_ACCESS_DETACH, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, 1);
                     details.ParentResolved = false;
                     details.OpenError = ex.Message;
                 } catch (Exception) {
@@ -187,9 +189,9 @@ namespace VhdAttachCommon {
         public static void SetParentPath(string fileName, string parentFileName, MaintenanceSelection selection = null) {
             var child = GetDetails(fileName);
             if (child.Kind != VirtualDiskKind.Differencing) { throw new InvalidOperationException("Only differencing disks have a parent."); }
-            if (child.AttachedPath != null) { throw new InvalidOperationException("Detach the virtual disk before changing its parent."); }
+            RequireDetached(child);
             var parent = GetDetails(parentFileName);
-            if (parent.AttachedPath != null) { throw new InvalidOperationException("The selected parent is attached. Detach it first."); }
+            RequireDetached(parent);
             if (child.Format == "VHD") {
                 if ((child.ParentIdentifier == null) || (parent.Identifier == null) || (child.ParentIdentifier != parent.Identifier)) {
                     throw new InvalidOperationException("The selected file is not the parent of this disk (identifier mismatch). Nothing was changed.");
@@ -232,8 +234,9 @@ namespace VhdAttachCommon {
         /// <summary>
         /// Assigns a new random identifier (fixes duplicate-ID collisions after copying a disk). Breaks existing differencing children.
         /// </summary>
-        public static Guid ResetIdentifier(string fileName, MaintenanceSelection selection = null) {
-            EnsureNotAttached(fileName, "changing its identifier");
+        public static Guid ResetIdentifier(string fileName, MaintenanceSelection selection = null, DependencyScan review = null) {
+            RequireDetached(GetDetails(fileName));
+            ScanDependents(fileName, review?.KnownImages).VerifyBeforeChange(review);
             var newId = Guid.NewGuid();
             BeginChange(selection, fileName);
             using (var handle = Open(fileName, NativeMethods.VIRTUAL_DISK_ACCESS_METAOPS, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NONE, 1)) {
@@ -264,7 +267,7 @@ namespace VhdAttachCommon {
             cancellationToken.ThrowIfCancellationRequested();
             BeginChange(selection, fileName);
             using (var handle = Open(fileName, NativeMethods.VIRTUAL_DISK_ACCESS_METAOPS | NativeMethods.VIRTUAL_DISK_ACCESS_ATTACH_RO | NativeMethods.VIRTUAL_DISK_ACCESS_DETACH | NativeMethods.VIRTUAL_DISK_ACCESS_GET_INFO, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NONE, 1)) {
-                if (GetAttachedPath(handle) != null) { throw new InvalidOperationException("Detach the virtual disk before compacting it."); }
+                RequireDetached(handle);
                 if (VhdxHeader.NeedsLogReplay(fileName)) { throw new InvalidOperationException("Replay the pending log (Repair) before compacting."); }
 
                 if (fileSystemAware) {
@@ -274,7 +277,8 @@ namespace VhdAttachCommon {
                     try {
                         RunCompact(handle, fileName, progress, cancellationToken);
                     } finally {
-                        NativeMethods.DetachVirtualDisk(handle, 0, 0);
+                        ThrowOnError(NativeMethods.DetachVirtualDisk(handle, 0, 0), fileName);
+                        RequireDetached(handle);
                     }
                 }
                 RunCompact(handle, fileName, progress, cancellationToken);
@@ -297,7 +301,7 @@ namespace VhdAttachCommon {
         public static void Resize(string fileName, long newSize, IProgress<VirtualDiskProgress> progress, MaintenanceSelection selection = null) {
             var cancellationToken = CancellationToken.None;
             var details = GetDetails(fileName);
-            if (details.AttachedPath != null) { throw new InvalidOperationException("Detach the virtual disk before resizing it."); }
+            RequireDetached(details);
             if (details.NeedsLogReplay) { throw new InvalidOperationException("Replay the pending log (Repair) before resizing."); }
             if ((newSize != 0) && (details.VirtualSize != null)) {
                 if (newSize == details.VirtualSize) { throw new InvalidOperationException("The disk already has this size."); }
@@ -336,14 +340,14 @@ namespace VhdAttachCommon {
         public static void Convert(string sourceFileName, string destinationFileName, bool fixedSize, int logicalSectorSize, IProgress<VirtualDiskProgress> progress, CancellationToken cancellationToken) {
             if (string.Equals(Path.GetFullPath(sourceFileName), Path.GetFullPath(destinationFileName), StringComparison.OrdinalIgnoreCase)) { throw new ArgumentException("Destination must be a different file."); }
             var source = GetDetails(sourceFileName);
-            if (source.AttachedPath != null) { throw new InvalidOperationException("Detach the virtual disk before converting it, so the copy is consistent."); }
+            RequireDetached(source);
             if (source.NeedsLogReplay) { throw new InvalidOperationException("Replay the pending log (Repair) before converting."); }
             if (source.ParentResolved == false) { throw new InvalidOperationException("The parent of this differencing disk is missing. Fix the parent path first."); }
             if ((logicalSectorSize != 0) && (logicalSectorSize != source.LogicalSectorSize)) { throw new NotSupportedException("Changing the logical sector size would make partitions and file systems unreadable."); }
             if (!IsVhdx(destinationFileName) && (source.LogicalSectorSize != null) && (source.LogicalSectorSize != 512)) {
                 throw new NotSupportedException("The source uses " + source.LogicalSectorSize + "-byte sectors; VHD only supports 512. Convert to VHDX instead.");
             }
-            var required = fixedSize ? (source.VirtualSize ?? 0) : Math.Min(source.VirtualSize ?? long.MaxValue, GetChainPhysicalSize(sourceFileName));
+            var required = fixedSize ? (source.VirtualSize ?? throw new IOException("Cannot confirm the source capacity.")) : Math.Min(source.VirtualSize ?? long.MaxValue, GetChainPhysicalSize(sourceFileName));
             EnsureFreeSpace(destinationFileName, required, "create the converted disk");
 
             CreateV2(destinationFileName, 0, fixedSize, logicalSectorSize, null, sourceFileName, progress, cancellationToken);
@@ -377,12 +381,17 @@ namespace VhdAttachCommon {
 
         /// <summary>Creates a differencing (child) disk that records changes against the parent.</summary>
         /// <param name="protectParent">Sets the read-only attribute on the parent; writing to a parent silently corrupts all of its children.</param>
-        public static void CreateDifferencing(string parentFileName, string childFileName, bool protectParent) {
+        public static void CreateDifferencing(string parentFileName, string childFileName, bool protectParent,
+            PathGuard.FileIdentity? expectedParent = null, Action<Guid> created = null) {
+            using var pin = expectedParent.HasValue ? File.OpenHandle(parentFileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite) : null;
+            if (pin != null && PathGuard.GetIdentity(pin) != expectedParent.Value) {
+                throw new IOException("The selected parent changed. Check the image and try again.");
+            }
             var parent = GetDetails(parentFileName);
-            if (parent.AttachedPath != null) { throw new InvalidOperationException("Detach the parent disk first. A parent must not change while it has children."); }
+            RequireDetached(parent);
             if (parent.NeedsLogReplay) { throw new InvalidOperationException("Replay the pending log (Repair) of the parent first."); }
             MaintenanceSelection.RequireCleanSession(parentFileName);
-            CreateV2(childFileName, 0, false, 0, parentFileName, null, null, CancellationToken.None);
+            CreateV2(childFileName, 0, false, 0, parentFileName, null, null, CancellationToken.None, created);
             if (protectParent) {
                 File.SetAttributes(parentFileName, File.GetAttributes(parentFileName) | FileAttributes.ReadOnly);
             }
@@ -392,29 +401,26 @@ namespace VhdAttachCommon {
         /// Merges a differencing disk into its immediate parent. The child file can be deleted afterwards.
         /// </summary>
         /// <remarks>Not cancellable: an interrupted merge can leave the parent half-updated.</remarks>
-        public static void MergeIntoParent(string childFileName, IProgress<VirtualDiskProgress> progress, MaintenanceSelection selection = null) {
+        public static void MergeIntoParent(string childFileName, IProgress<VirtualDiskProgress> progress, MaintenanceSelection selection = null, DependencyScan review = null) {
             var cancellationToken = CancellationToken.None;
             var child = GetDetails(childFileName);
             if (child.Kind != VirtualDiskKind.Differencing) { throw new InvalidOperationException("Only differencing disks can be merged."); }
-            if (child.AttachedPath != null) { throw new InvalidOperationException("Detach the virtual disk before merging it."); }
+            RequireDetached(child);
             if ((child.ParentResolved == false) || (child.ParentLocations.Count == 0)) { throw new InvalidOperationException("The parent disk cannot be found. Fix the parent path first."); }
             var parentFileName = child.ParentLocations[0];
             selection?.VerifyMergeParent(parentFileName);
-            var grandChildren = FindDependents(childFileName);
-            if (grandChildren.Count > 0) {
-                throw new InvalidOperationException("This disk is itself the parent of " + string.Join(", ", grandChildren.Select(Path.GetFileName)) + ". Merge those first; merging this one would break them.");
-            }
+            ScanDependents(childFileName, review?.KnownImages, parentFileName).VerifyBeforeChange(review);
             var parent = GetDetails(parentFileName);
-            if (parent.AttachedPath != null) { throw new InvalidOperationException("The parent disk is attached. Detach it first."); }
+            RequireDetached(parent);
             if ((File.GetAttributes(parentFileName) & FileAttributes.ReadOnly) != 0) {
                 throw new InvalidOperationException("The parent disk is marked read-only (protected parent). Clear the read-only attribute deliberately before merging; other children of this parent become invalid after the merge.");
             }
             if (parent.Kind != VirtualDiskKind.Fixed) { //dynamic parents grow by up to the child's data; fixed ones are pre-allocated
-                EnsureFreeSpace(parentFileName, child.PhysicalSize ?? 0, "merge into the parent");
+                EnsureFreeSpace(parentFileName, child.PhysicalSize ?? new FileInfo(childFileName).Length, "merge into the parent");
             }
             BeginChange(selection, childFileName, parentFileName, merge: true);
             using (var handle = Open(childFileName, NativeMethods.VIRTUAL_DISK_ACCESS_METAOPS | NativeMethods.VIRTUAL_DISK_ACCESS_GET_INFO | NativeMethods.VIRTUAL_DISK_ACCESS_DETACH, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NONE, 2)) {
-                if (GetAttachedPath(handle) != null) { throw new InvalidOperationException("Detach the virtual disk before merging it."); }
+                RequireDetached(handle);
                 if (selection != null) {
                     // The provider must have bound the write-capable handle to the same parent that was confirmed.
                     var location = GetInfo(handle, NativeMethods.GET_VIRTUAL_DISK_INFO_PARENT_LOCATION);
@@ -455,7 +461,10 @@ namespace VhdAttachCommon {
             using (var searcher = new System.Management.ManagementObjectSearcher(@"\\.\root\Microsoft\Windows\Storage", "SELECT Location FROM MSFT_Disk WHERE BusType = 15")) {
                 foreach (System.Management.ManagementObject disk in searcher.Get()) {
                     using (disk) {
-                        if ((disk["Location"] is string location) && SamePath(location, full)) { return true; }
+                        if (disk["Location"] is not string location || string.IsNullOrWhiteSpace(location)) {
+                            throw new IOException("Windows could not identify an attached image. Refresh the disk list and try again.");
+                        }
+                        if (SamePath(location, full)) { return true; }
                     }
                 }
             }
@@ -472,35 +481,96 @@ namespace VhdAttachCommon {
             return ((length > 0) && (length < buffer.Capacity)) ? buffer.ToString() : path;
         }
 
-        /// <summary>
-        /// Differencing disks in the same folder whose parent is the given file (they break if it changes).
-        /// </summary>
-        public static IList<string> FindDependents(string fileName) {
-            var full = Path.GetFullPath(fileName);
-            var list = new List<string>();
-            foreach (var candidate in Directory.EnumerateFiles(Path.GetDirectoryName(full))) {
-                var extension = Path.GetExtension(candidate).ToLowerInvariant();
-                if (((extension != ".vhd") && (extension != ".vhdx") && (extension != ".avhd") && (extension != ".avhdx")) || SamePath(candidate, full)) { continue; }
-                try {
-                    using (var handle = Open(candidate, NativeMethods.VIRTUAL_DISK_ACCESS_GET_INFO, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, 1)) {
-                        var buffer = GetInfo(handle, NativeMethods.GET_VIRTUAL_DISK_INFO_PARENT_LOCATION);
-                        if (buffer == null) { continue; }
-                        foreach (var location in ReadMultiString(buffer, 12)) {
-                            var resolved = Path.IsPathFullyQualified(location) ? location : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(candidate), location));
-                            if (SamePath(resolved, full)) { list.Add(candidate); break; }
-                        }
-                    }
-                } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is NotSupportedException || ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception) {
-                    //not a virtual disk or not readable; cannot depend on us in a way we could check
+        public static IList<string> FindDependents(string fileName) => ScanDependents(fileName).Dependents.ToList();
+
+        internal sealed record DependencyScan(string[] KnownImages, IReadOnlyList<string> Dependents,
+                IReadOnlyList<string> Siblings, IReadOnlyList<string> Unreadable) {
+            internal void RequireNoDependents() => VerifyBeforeChange(null);
+
+            // Check again after the backup. A new risk must go back to the user for review.
+            internal void VerifyBeforeChange(DependencyScan review) {
+                if (Dependents.Count > 0) {
+                    throw new InvalidOperationException("This image has dependent disks. Resolve these first to avoid breaking them.\n\n" + string.Join("\n", Dependents));
+                }
+                if (Unreadable.Except(review?.Unreadable ?? [], StringComparer.OrdinalIgnoreCase).Any()
+                    || Siblings.Except(review?.Siblings ?? [], StringComparer.OrdinalIgnoreCase).Any()) {
+                    throw new InvalidOperationException("Other children or unreadable images need review. Open Maintenance to check the dependency list before changing this disk.");
                 }
             }
-            return list;
+        }
+
+        /// <summary>Check both sides of a merge plus folders containing other known images. Never follow directory links or scan a whole drive recursively.</summary>
+        internal static DependencyScan ScanDependents(string fileName, IEnumerable<string> knownImages = null, string parent = null) =>
+            ScanDependents(fileName, knownImages, parent, ListImages, ReadParentLocations, LongPath);
+
+        internal static DependencyScan ScanDependents(string fileName, IEnumerable<string> knownImages, string parent,
+                Func<string, IEnumerable<string>> enumerate, Func<string, IEnumerable<string>> readParents, Func<string, string> normalize) {
+            string ComparablePath(string path) {
+                if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) { path = @"\\" + path[8..]; }
+                if (path.StartsWith(@"\\?\", StringComparison.Ordinal) && path.Length > 6 && path[5] == ':') { path = path[4..]; }
+                // Parent locator data can name a remote share even for an entirely local chain.
+                // Match UNC paths textually instead of contacting servers named in image metadata.
+                return path.StartsWith(@"\\", StringComparison.Ordinal) ? path : normalize(path);
+            }
+            var full = ComparablePath(Path.GetFullPath(fileName));
+            if (parent != null) { parent = ComparablePath(Path.GetFullPath(parent)); }
+            var paths = knownImages?.ToArray() ?? [];
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetDirectoryName(full) };
+            if (parent != null) { folders.Add(Path.GetDirectoryName(parent)); }
+            var dependents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var siblings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var unreadable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in paths) {
+                try {
+                    // Manually selected folders include a trailing separator.
+                    var absolute = Path.GetFullPath(path);
+                    folders.Add(Path.EndsInDirectorySeparator(absolute) ? Path.TrimEndingDirectorySeparator(absolute) : Path.GetDirectoryName(absolute));
+                }
+                catch (Exception error) when (CannotInspect(error)) { unreadable.Add(path); }
+            }
+
+            foreach (var folder in folders) {
+                try {
+                    foreach (var candidate in enumerate(folder)) {
+                        if (Path.GetExtension(candidate).ToLowerInvariant() is not (".vhd" or ".vhdx" or ".avhd" or ".avhdx")) { continue; }
+                        try {
+                            var image = ComparablePath(candidate);
+                            if (string.Equals(image, full, StringComparison.OrdinalIgnoreCase) || string.Equals(image, parent, StringComparison.OrdinalIgnoreCase)) { continue; }
+                            foreach (var location in readParents(candidate)) {
+                                var resolved = ComparablePath(Path.GetFullPath(location, folder));
+                                if (string.Equals(resolved, full, StringComparison.OrdinalIgnoreCase)) { dependents.Add(image); }
+                                if (string.Equals(resolved, parent, StringComparison.OrdinalIgnoreCase)) { siblings.Add(image); }
+                            }
+                        } catch (Exception error) when (CannotInspect(error)) { unreadable.Add(candidate); }
+                    }
+                } catch (Exception error) when (CannotInspect(error)) { unreadable.Add(folder); }
+            }
+            return new(paths, dependents.ToArray(), siblings.ToArray(), unreadable.ToArray());
+        }
+
+        private static bool CannotInspect(Exception error) =>
+            error is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException or Win32Exception or ArgumentException;
+
+        private static IEnumerable<string> ListImages(string folder) {
+            if (!folder.StartsWith(@"\\", StringComparison.Ordinal)) { PathGuard.EnsureNoReparsePoints(folder, includeLast: true); }
+            return Directory.EnumerateFiles(folder);
+        }
+
+        private static IEnumerable<string> ReadParentLocations(string candidate) {
+            if ((File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0) { throw new IOException("Cannot inspect an image through a link."); }
+            using var handle = Open(candidate, NativeMethods.VIRTUAL_DISK_ACCESS_GET_INFO, NativeMethods.OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, 1);
+            var kind = GetInfo(handle, NativeMethods.GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE);
+            if (kind != null && (VirtualDiskKind)BitConverter.ToInt32(kind, 8) is VirtualDiskKind.Fixed or VirtualDiskKind.Dynamic) { return []; }
+            var buffer = GetInfo(handle, NativeMethods.GET_VIRTUAL_DISK_INFO_PARENT_LOCATION);
+            var locations = buffer == null ? null : ReadMultiString(buffer, 12);
+            if (locations == null || locations.Count == 0) { throw new IOException("Cannot check the image's parent locations."); }
+            return locations;
         }
 
         private static void EnsureFreeSpace(string fileName, long required, string purpose) {
             const long margin = 256L * 1024 * 1024;
             var available = VirtualDiskBackup.GetFreeSpace(fileName);
-            if (available < required + margin) {
+            if (required < 0 || available - margin < required) {
                 throw new IOException(string.Format(System.Globalization.CultureInfo.CurrentCulture, "Not enough free space to {0}: {1:#,##0} MB needed, {2:#,##0} MB available.", purpose, (required + margin) / 1048576, available / 1048576));
             }
         }
@@ -520,7 +590,7 @@ namespace VhdAttachCommon {
             return fileName.EndsWith(".vhdx", StringComparison.OrdinalIgnoreCase) || fileName.EndsWith(".avhdx", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void CreateV2(string fileName, long size, bool fixedSize, int logicalSectorSize, string parentPath, string sourcePath, IProgress<VirtualDiskProgress> progress, CancellationToken cancellationToken) {
+        private static void CreateV2(string fileName, long size, bool fixedSize, int logicalSectorSize, string parentPath, string sourcePath, IProgress<VirtualDiskProgress> progress, CancellationToken cancellationToken, Action<Guid> created = null) {
             var storageType = new NativeMethods.VIRTUAL_STORAGE_TYPE {
                 DeviceId = IsVhdx(fileName) ? NativeMethods.VIRTUAL_STORAGE_TYPE_DEVICE_VHDX : NativeMethods.VIRTUAL_STORAGE_TYPE_DEVICE_VHD,
                 VendorId = NativeMethods.VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
@@ -547,6 +617,10 @@ namespace VhdAttachCommon {
                         if ((res != NativeMethods.ERROR_SUCCESS) && (res != NativeMethods.ERROR_IO_PENDING)) { ThrowOnError(res, fileName); }
                         try {
                             WaitForCompletion(handle, fileName, overlappedPtr, doneEvent, progress, cancellationToken);
+                            if (created != null) {
+                                var id = GetInfo(handle, IsVhdx(fileName) ? NativeMethods.GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID : NativeMethods.GET_VIRTUAL_DISK_INFO_IDENTIFIER);
+                                created(id == null ? Guid.Empty : ReadGuid(id, 8));
+                            }
                         } finally {
                             if (res == NativeMethods.ERROR_IO_PENDING) { doneEvent.WaitOne(); } //kernel still owns the OVERLAPPED until completion
                         }
@@ -656,8 +730,27 @@ namespace VhdAttachCommon {
             }
         }
 
-        private static string GetAttachedPath(SafeFileHandle handle) {
-            return GetAttachedPath(handle, out _);
+        internal static bool? AttachmentState(int error, string path, bool? loaded = null) => error switch {
+            55 when string.IsNullOrEmpty(path) && loaded != true => false, // ERROR_DEV_NOT_EXIST
+            0 when !string.IsNullOrWhiteSpace(path) => true,
+            _ => null,
+        };
+
+        internal static void RequireDetached(VirtualDiskDetails details) =>
+            RequireDetached(details.AttachedPathError, details.AttachedPath, details.IsLoaded);
+
+        private static void RequireDetached(SafeFileHandle handle) {
+            var path = GetAttachedPath(handle, out var error);
+            var loaded = GetInfo(handle, NativeMethods.GET_VIRTUAL_DISK_INFO_IS_LOADED);
+            RequireDetached(error, path, loaded == null ? null : BitConverter.ToInt32(loaded, 8) != 0);
+        }
+
+        private static void RequireDetached(int error, string path, bool? loaded) {
+            switch (AttachmentState(error, path, loaded)) {
+                case false: return;
+                case true: throw new InvalidOperationException("Detach the virtual disk before continuing.");
+                default: throw new IOException($"Windows could not verify whether the image is attached (code {error}). Refresh and try again.");
+            }
         }
 
         private static string GetAttachedPath(SafeFileHandle handle, out int error) {

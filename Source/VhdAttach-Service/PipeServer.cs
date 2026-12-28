@@ -46,6 +46,10 @@ namespace VhdAttachService {
             var packet = TinyPacket.Parse(buffer);
             if (packet != null) {
                 if (packet.Product != Branding.PacketProduct) { return null; }
+                using var activity = ServiceActivity.Current.TryBegin(ServiceActivity.Request);
+                if (activity == null) {
+                    return GetResponse(packet, new InvalidOperationException("The service is stopping for an update. No operation was started."));
+                }
                 PipeCaller caller = null;
                 try {
                     caller = PipeCaller.FromPipe(Pipe.GetHandle());
@@ -67,11 +71,13 @@ namespace VhdAttachService {
                             return GetResponse(packet, ReceivedAttach(packet, caller));
 
                         case "Detach":
+                        case "VerifiedDetach":
                         case "SafeDetach":
                             ReceivedDetach(packet, caller);
                             return GetResponse(packet);
 
                         case "DetachDrive":
+                        case "VerifiedDetachDrive":
                             ReceivedDetachDrive(packet, caller);
                             return GetResponse(packet);
 
@@ -91,7 +97,9 @@ namespace VhdAttachService {
 
                         case "ValidateAutoAttachSettingsV2":
                         case "WriteAutoAttachSettingsV2":
-                            ReceivedWriteAutoAttachSettings(packet, caller, validateOnly: packet.Operation == "ValidateAutoAttachSettingsV2", requireIdentity: true);
+                        case "ValidateAutoAttachSettingsV3":
+                        case "WriteAutoAttachSettingsV3":
+                            ReceivedWriteAutoAttachSettings(packet, caller, validateOnly: packet.Operation is "ValidateAutoAttachSettingsV2" or "ValidateAutoAttachSettingsV3", requireIdentity: true);
                             return GetResponse(packet);
 
                         case "ChangeDriveLetter":
@@ -213,6 +221,9 @@ namespace VhdAttachService {
                 foreach (var fwo in newList) {
                     if (!paths.Add(fwo.FileName)) { throw new ArgumentException("An image can only be listed once for auto-mount."); }
                     var saved = Array.Find(oldList, x => string.Equals(x.FileName, fwo.FileName, StringComparison.OrdinalIgnoreCase));
+                    if (saved != null && packet["AutoAttachRetrySettings"] != "True") {
+                        fwo.RetryDelaySeconds = saved.RetryDelaySeconds;
+                    }
                     AttachHelper.PrepareAutoAttachEntry(fwo, saved, caller, requireIdentity);
                 }
                 foreach (var fwo in oldList) { //cannot remove other users' entries for files that still exist
@@ -279,7 +290,7 @@ namespace VhdAttachService {
             var data = new Dictionary<string, string>();
             data.Add("IsError", false.ToString(CultureInfo.InvariantCulture));
             data.Add("Message", "");
-            data.Add("AutomationProtocol", "vhdx-workspaces-v1");
+            data.Add("AutomationProtocol", Branding.AutomationProtocol);
             if (!string.IsNullOrEmpty(driveLetters)) { data.Add("DriveLetters", driveLetters); }
             return new TinyPacket(packet.Product, packet.Operation, data);
         }
@@ -287,12 +298,16 @@ namespace VhdAttachService {
         public static TinyPacket GetResponse(TinyPacket packet, Exception ex) {
             var data = new Dictionary<string, string>();
             data.Add("IsError", true.ToString(CultureInfo.InvariantCulture));
-            data.Add("AutomationProtocol", "vhdx-workspaces-v1");
+            data.Add("AutomationProtocol", Branding.AutomationProtocol);
             string errorCode = null;
             for (var inner = ex; inner != null; inner = inner.InnerException) {
                 if (inner is ImageChangedException) { errorCode = "ImageChanged"; break; }
                 if (inner is LogReplayRequiredException) { errorCode = "LogReplayRequired"; break; }
-                if (inner is VolumeInUseException) { errorCode = "InUse"; break; } //client offers retry / force
+                if (inner is VolumeInUseException busy) {
+                    errorCode = "InUse";
+                    if (busy.ProcessIds.Length != 0) { data.Add("BusyProcesses", string.Join(",", busy.ProcessIds)); }
+                    break;
+                }
                 if (inner is UnauthorizedAccessException || (inner is Win32Exception native && native.NativeErrorCode == 5)) { errorCode = "AccessDenied"; break; }
                 if (inner is FileNotFoundException || inner is DirectoryNotFoundException) { errorCode = "NotFound"; }
                 if (inner is ArgumentException) { errorCode = "InvalidArgument"; }

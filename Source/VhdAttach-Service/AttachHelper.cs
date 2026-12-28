@@ -17,10 +17,10 @@ namespace VhdAttachService {
         /// Boot cannot obtain consent to repair an image or authorize a replacement. Return a
         /// skip reason in those cases. Transient failures still follow the normal boot retry policy.
         /// </summary>
-        internal static bool TryAutoAttach(FileWithOptions file, out string skipReason) {
+        internal static bool TryAutoAttach(FileWithOptions file, out string skipReason, Func<bool> stillConfigured = null) {
             using var service = PipeCaller.ForService();
             try {
-                Attach(file, service, autoAttach: true);
+                Attach(file, service, autoAttach: true, stillConfigured: stillConfigured);
                 skipReason = null;
                 return true;
             } catch (Exception ex) when (ex is LogReplayRequiredException or InterruptedSessionException or ImageChangedException) {
@@ -66,7 +66,7 @@ namespace VhdAttachService {
         /// <param name="avoidLetters">Drive letters the user uses for network or subst drives (see DriveLetterMemory).</param>
         /// <param name="refuseLogReplay">Refuse a pending VHDX log rather than replaying it during a writable attach.</param>
         /// <returns>Drive letter notices for the user (see DriveLetterMemory.Apply); empty if none.</returns>
-        public static string Attach(FileWithOptions file, PipeCaller caller, bool initializeDisk = false, bool autoAttach = false, ISet<char> avoidLetters = null, bool refuseLogReplay = false, Guid? expectedImageId = null) {
+        public static string Attach(FileWithOptions file, PipeCaller caller, bool initializeDisk = false, bool autoAttach = false, ISet<char> avoidLetters = null, bool refuseLogReplay = false, Guid? expectedImageId = null, Func<bool> stillConfigured = null) {
             VsuxGuard.RefuseOrdinaryRoute(file.FileName);
             if (!File.Exists(file.FileName)) {
                 var missing = file.FileName;
@@ -77,11 +77,11 @@ namespace VhdAttachService {
             }
             using (var fileGuard = caller.GuardFile(file.FileName, (file.ReadOnly && !initializeDisk) ? FileAccess.Read : FileAccess.ReadWrite, strictPaths: autoAttach))
             using (var folderGuard = string.IsNullOrEmpty(file.MountFolder) ? null : caller.GuardMountFolder(file.MountFolder)) {
-                return AttachPinned(file, fileGuard?.FinalPath ?? file.FileName, folderGuard?.FinalPath, initializeDisk, caller, avoidLetters ?? new HashSet<char>(), refuseLogReplay || autoAttach, expectedImageId, autoAttach && !file.IsNetworkPath);
+                return AttachPinned(file, fileGuard?.FinalPath ?? file.FileName, folderGuard?.FinalPath, initializeDisk, caller, avoidLetters ?? new HashSet<char>(), refuseLogReplay || autoAttach, expectedImageId, autoAttach && !file.IsNetworkPath, stillConfigured);
             }
         }
 
-        private static string AttachPinned(FileWithOptions file, string path, string mountFolder, bool initializeDisk, PipeCaller caller, ISet<char> avoidLetters, bool refuseLogReplay, Guid? expectedImageId, bool checkStartupIdentity) {
+        private static string AttachPinned(FileWithOptions file, string path, string mountFolder, bool initializeDisk, PipeCaller caller, ISet<char> avoidLetters, bool refuseLogReplay, Guid? expectedImageId, bool checkStartupIdentity, Func<bool> stillConfigured) {
             if (!File.Exists(path)) {
                 if (path.StartsWith(@"\\", StringComparison.Ordinal)) {
                     throw new FileNotFoundException(string.Format("Network file \"{0}\" is not reachable by the service. The service runs as Local System; give the computer account access to the share or change the service log-on account.", path), path);
@@ -138,21 +138,26 @@ namespace VhdAttachService {
                 }
                 if (file.NoDriveLetter || (mountFolder != null)) { options |= Medo.IO.VirtualDiskAttachOptions.NoDriveLetter; }
 
+                RequireCurrentSettings(stillConfigured);
                 try { //opened with the caller's token: Windows binds the handle to a file the caller may access (no path race)
                     caller.RunAsCaller(() => disk.Open(access));
                 } catch (IOException ex) when (!file.ReadOnly && ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)) {
                     throw new IOException(string.Format("\"{0}\" has the read-only attribute (for example a protected differencing parent). Attach it read-only, or clear the attribute deliberately.", Path.GetFileName(path)), ex);
                 }
                 ValidateIdentifier(disk, expectedImageId);
-                session?.Begin(path, file.ReadOnly && !initializeDisk);
-                disk.Attach(options);
-                if (initializeDisk || (mountFolder != null) || wantsLetters) { diskPath = disk.GetAttachedPath(); }
-            }
-
-            if (initializeDisk) { DiskIO.InitializeDisk(diskPath); } //refuses anything that is not blank
-
-            if ((mountFolder != null) && (diskPath != null)) {
-                MountFirstVolume(diskPath, mountFolder);
+                WithCurrentSettings(stillConfigured, () => {
+                    session?.Begin(path, file.ReadOnly && !initializeDisk);
+                    disk.Attach(options);
+                });
+                try {
+                    if (initializeDisk || (mountFolder != null) || wantsLetters) { diskPath = disk.GetAttachedPath(); }
+                    if (initializeDisk) { DiskIO.InitializeDisk(diskPath); } //refuses anything that is not blank
+                    if (mountFolder != null) { MountFirstVolume(disk, diskPath, mountFolder, stillConfigured); }
+                } catch (Exception error) when (mountFolder != null && stillConfigured != null) {
+                    // A permanent attach already completed. A generic retry would risk
+                    // remounting a disk that the user explicitly detached in the meantime.
+                    throw new StartupFolderException(mountFolder, error);
+                }
             }
 
             if (wantsLetters && (diskPath != null)) {
@@ -187,8 +192,8 @@ namespace VhdAttachService {
                     throw new ImageChangedException("The selected image changed. Refresh before removing the drive.");
                 }
                 var session = ImageSession.ForDetach(selected, out var verifySession);
-                DetachWithPolicy(force, removalIdentity.HasValue || StrictSafety.Enabled, verifySession,
-                    verify => DetachPinned(selected, force, caller, access, expectedImageId, verify),
+                DetachWithPolicy(force, removalIdentity.HasValue || expectedImageId.HasValue || StrictSafety.Enabled, verifySession,
+                    verify => DetachPinned(selected, caller, access, expectedImageId, verify),
                     () => session?.Complete(selected));
             }
         }
@@ -197,13 +202,13 @@ namespace VhdAttachService {
             if (force && requireVerification) {
                 throw new InvalidOperationException("Forced detach is disabled. Close files on the disk and try again.");
             }
-            // Explicit administrator force outside strict mode must leave the interrupted-session marker intact.
-            bool verify = !force && (requireVerification || verifySession);
-            detach(verify);
-            if (verify && verifySession) { completeSession(); }
+            // Every normal detach, including automation and untracked local images, must be
+            // verified. Explicit administrator force never clears an interrupted-session marker.
+            detach(!force);
+            if (!force && verifySession) { completeSession(); }
         }
 
-        private static void DetachPinned(string path, bool force, PipeCaller caller, FileAccess access, Guid? expectedImageId, bool verify) {
+        private static void DetachPinned(string path, PipeCaller caller, FileAccess access, Guid? expectedImageId, bool verify) {
             using (var disk = new Medo.IO.VirtualDisk(path)) {
                 caller.RunAsCaller(() => { //bind to a file the caller can access before Local System acts on it
                     if (access == FileAccess.ReadWrite) {
@@ -228,14 +233,14 @@ namespace VhdAttachService {
                     RefuseNestedImages(volumes);
                     locks = VolumeLock.Acquire(
                         volumes.Select(v => v.VolumeName).ToList(),
-                        volumes.Select(v => v.DriveLetter2 ?? v.VolumeName).ToList(), force);
+                        volumes.Select(v => v.DriveLetter2 ?? v.VolumeName).ToList(), force: true);
                 }
                 using (locks) { disk.Detach(); }
             }
         }
 
         private static void RefuseNestedImages(IList<Volume> volumes) {
-            var roots = volumes.SelectMany(v => GetAccessPaths(v.VolumeName)).ToList();
+            var roots = volumes.SelectMany(v => Volume.GetAccessPaths(v.VolumeName).Prepend(v.VolumeName)).ToList();
             var nested = GetAttachedImages().FirstOrDefault(i => roots.Any(r => i.Location.StartsWith(r, StringComparison.OrdinalIgnoreCase)));
             if (nested != null) {
                 throw new InvalidOperationException(string.Format("Virtual disk {0} (\"{1}\") is stored on this disk. Detach it first.", nested.Number, nested.Location));
@@ -291,26 +296,57 @@ namespace VhdAttachService {
             return list;
         }
 
-        private static System.Collections.Generic.IList<string> GetAccessPaths(string volumeName) {
-            var paths = new System.Collections.Generic.List<string> { volumeName };
-            var buffer = new char[4096];
-            if (NativeMethods.GetVolumePathNamesForVolumeName(volumeName, buffer, buffer.Length, out var length)) {
-                paths.AddRange(new string(buffer, 0, Math.Max(0, length)).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries));
+        private static void RequireCurrentSettings(Func<bool> stillConfigured) {
+            if (stillConfigured?.Invoke() == false) {
+                throw new ImageChangedException("The startup entry was removed or changed. The previous settings will not be applied.");
             }
-            return paths;
         }
 
-        private static class NativeMethods {
-            [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
-            [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-            public static extern bool GetVolumePathNamesForVolumeName(string lpszVolumeName, char[] lpszVolumePathNames, int cchBufferLength, out int lpcchReturnLength);
+        // Network probes and provider opens can take time. Check again at commit, without
+        // holding the settings lock while waiting for a disk or volume to become available.
+        internal static void WithCurrentSettings(Func<bool> stillConfigured, Action commit) {
+            if (stillConfigured == null) { commit(); return; }
+            lock (ServiceSettings.AutoAttachSync) {
+                RequireCurrentSettings(stillConfigured);
+                commit();
+            }
         }
 
-        private static void MountFirstVolume(string diskPath, string folder) {
+        internal static bool HasMountFolder(IEnumerable<string> paths, string folder) =>
+            paths.Any(path => string.Equals(Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(folder),
+                StringComparison.OrdinalIgnoreCase));
+
+        // A previous attach may have succeeded while assigning the folder failed. Verify
+        // the actual provider device and first volume. Never change someone else's mount.
+        internal static bool IsStartupFolderMounted(FileWithOptions file) {
+            using var caller = PipeCaller.ForService();
+            using var guard = caller.GuardFile(file.FileName, FileAccess.Read, strictPaths: true);
+            var path = guard?.FinalPath ?? file.FileName;
+            using var disk = new Medo.IO.VirtualDisk(path);
+            disk.Open(Medo.IO.VirtualDiskAccessMask.GetInfo | Medo.IO.VirtualDiskAccessMask.Detach);
+            if (!file.IsNetworkPath && file.AutoAttachIdentity != FileWithOptions.AutoAttachToken(
+                    PathGuard.GetIdentity(path), FileWithOptions.ReadAutoAttachDiskId(disk))) { throw AutoAttachChanged(file); }
+            var device = disk.GetAttachedPath();
+            var volume = Volume.GetVolumesOnPhysicalDrive(device).FirstOrDefault();
+            return volume != null && HasMountFolder(Volume.GetAccessPaths(volume.VolumeName), file.MountFolder)
+                && string.Equals(disk.GetAttachedPath(), device, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void MountFirstVolume(Medo.IO.VirtualDisk disk, string diskPath, string folder, Func<bool> stillConfigured) {
             for (int i = 0; i < 20; i++) { //volumes show up shortly after the disk arrives
                 var volumes = Volume.GetVolumesOnPhysicalDrive(diskPath);
                 if (volumes.Count > 0) {
-                    volumes[0].AddMountFolder(folder);
+                    WithCurrentSettings(stillConfigured, () => {
+                        if (!string.Equals(disk.GetAttachedPath(), diskPath, StringComparison.OrdinalIgnoreCase)) {
+                            throw new IOException("The attached device changed before the folder could be mounted.");
+                        }
+                        ValidateMountFolder(folder);
+                        PathGuard.EnsureNoReparsePoints(folder, includeLast: true);
+                        volumes[0].AddMountFolder(folder);
+                    });
+                    if (!HasMountFolder(Volume.GetAccessPaths(volumes[0].VolumeName), folder)) {
+                        throw new IOException($"Disk attached but the mount at \"{folder}\" could not be confirmed.");
+                    }
                     return;
                 }
                 Thread.Sleep(250);
@@ -323,6 +359,10 @@ namespace VhdAttachService {
     internal sealed class LogReplayRequiredException : InvalidOperationException {
         public LogReplayRequiredException(string message) : base(message) { }
     }
+
+    internal sealed class StartupFolderException(string folder, Exception error = null) : IOException(
+        $"Disk attached, but the mount at \"{folder}\" was not confirmed. Check the attached disk in Disk Manager."
+        + (error == null ? "" : " " + error.Message), error);
 
     internal sealed class ImageChangedException : InvalidOperationException {
         public ImageChangedException(string message) : base(message) { }

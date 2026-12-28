@@ -30,16 +30,32 @@ namespace VhdAttachCommon {
         /// </summary>
         public string DriveLetter3 {
             get {
-                var volumePaths = new StringBuilder(4096);
-                int volumePathsLength = 0;
-                if (NativeMethods.GetVolumePathNamesForVolumeName(this.VolumeName, volumePaths, volumePaths.Capacity, out volumePathsLength)) {
-                    foreach (var volume in volumePaths.ToString().Split('\0')) {
-                        if (volume.Length == 3) { return volume; }
+                try {
+                    foreach (var path in GetAccessPaths(this.VolumeName)) {
+                        if (path.Length == 3 && path[1] == ':') { return path; }
                     }
-                }
+                } catch (Win32Exception) { } // Display is best effort. Detach checks the full list independently.
                 return null;
             }
         }
+
+        // Windows returns a MULTI_SZ. StringBuilder would stop at the first mount point.
+        internal static IList<string> GetAccessPaths(string volumeName) {
+            var paths = new char[512];
+            while (true) {
+                if (NativeMethods.GetVolumePathNamesForVolumeName(volumeName, paths, paths.Length, out var length)) {
+                    return ParseAccessPaths(paths, length);
+                }
+                var error = Marshal.GetLastWin32Error();
+                if (error != 234 || length <= paths.Length) { // ERROR_MORE_DATA
+                    throw new Win32Exception(error, "Windows could not identify all drive letters and folder mounts for " + volumeName);
+                }
+                paths = new char[length];
+            }
+        }
+
+        internal static string[] ParseAccessPaths(char[] paths, int length) =>
+            new string(paths, 0, length).Split('\0', StringSplitOptions.RemoveEmptyEntries);
 
         /// <summary>
         /// Returns drive letter with colon (:) but without trailing backslash (\).
@@ -147,10 +163,11 @@ namespace VhdAttachCommon {
             using (var volumeHandle = NativeMethods.CreateFile(volumeNameWithoutSlash, 0, NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE, IntPtr.Zero, NativeMethods.OPEN_EXISTING, 0, IntPtr.Zero)) {
                 if (volumeHandle.IsInvalid == false) {
                     var de = new NativeMethods.VOLUME_DISK_EXTENTS();
-                    de.NumberOfDiskExtents = 1;
                     int bytesReturned = 0;
                     if (NativeMethods.DeviceIoControl(volumeHandle, NativeMethods.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, IntPtr.Zero, 0, ref de, Marshal.SizeOf(de), ref bytesReturned, IntPtr.Zero)) {
-                        if (bytesReturned > 0) {
+                        // Never treat the first extent of a spanned volume as its entire device.
+                        // Verified detach cross-checks this list against every partition.
+                        if (de.NumberOfDiskExtents == 1 && bytesReturned == Marshal.SizeOf(de)) {
                             diskNumber = de.Extents.DiskNumber;
                             startingOffset = de.Extents.StartingOffset;
                             extentLength = de.Extents.ExtentLength;
@@ -293,9 +310,9 @@ namespace VhdAttachCommon {
             [return: MarshalAsAttribute(UnmanagedType.Bool)]
             public static extern Boolean GetVolumeNameForVolumeMountPoint([InAttribute()] [MarshalAsAttribute(UnmanagedType.LPWStr)] String lpszVolumeMountPoint, [OutAttribute()] [MarshalAsAttribute(UnmanagedType.LPWStr)] StringBuilder lpszVolumeName, Int32 cchBufferLength);
 
-            [DllImportAttribute("kernel32.dll", EntryPoint = "GetVolumePathNamesForVolumeNameW", SetLastError = true)]
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
             [return: MarshalAsAttribute(UnmanagedType.Bool)]
-            public static extern Boolean GetVolumePathNamesForVolumeName([InAttribute()] [MarshalAsAttribute(UnmanagedType.LPWStr)] String lpszVolumeName, [OutAttribute()] [MarshalAsAttribute(UnmanagedType.LPWStr)] StringBuilder lpszVolumePathNames, Int32 cchBufferLength, [OutAttribute()] out Int32 lpcchReturnLength);
+            public static extern bool GetVolumePathNamesForVolumeName(string volumeName, [Out] char[] paths, int capacity, out int length);
 
             [DllImportAttribute("kernel32.dll", EntryPoint = "SetVolumeMountPointW", SetLastError = true)]
             [return: MarshalAsAttribute(UnmanagedType.Bool)]

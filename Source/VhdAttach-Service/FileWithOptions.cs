@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -13,6 +14,7 @@ namespace VhdAttachCommon {
                  * E.g. "/readonly,nodriveletter/D:\Test.vhd" or "/mount=C%3A%5CMounts%5CData/D:\Test.vhdx"
                  */
                 var iEndPipe = fileNameWithOptions.IndexOf("/", 1);
+                if (iEndPipe < 0) { throw new ArgumentException("Missing the closing slash after the auto-mount options."); }
                 var additionalSettings = fileNameWithOptions.Substring(1, iEndPipe - 1);
                 this.FileName = fileNameWithOptions.Substring(iEndPipe + 1);
                 foreach (var setting in additionalSettings.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries)) {
@@ -23,6 +25,12 @@ namespace VhdAttachCommon {
                         case "READONLY": this.ReadOnly = true; break;
                         case "NODRIVELETTER": this.NoDriveLetter = true; break;
                         case "MOUNT": this.MountFolder = string.IsNullOrEmpty(value) ? null : value; break;
+                        case "RETRY":
+                            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)) {
+                                throw new ArgumentException("Invalid auto-mount retry delay.");
+                            }
+                            this.RetryDelaySeconds = seconds;
+                            break;
                         case "IDENTITY": this.AutoAttachIdentity = value; break;
                         case "CONFIRM": this.ConfirmIdentity = true; break;
                     }
@@ -40,6 +48,14 @@ namespace VhdAttachCommon {
         /// Gets/sets empty folder to which the first volume is mounted after attach (null if not used).
         /// </summary>
         public string MountFolder { get; set; }
+
+        // Zero keeps the original increasing retry interval and the old on-disk spelling.
+        internal const int MaxRetryDelaySeconds = 300;
+        internal int RetryDelaySeconds {
+            get;
+            set => field = value is >= 0 and <= MaxRetryDelaySeconds ? value
+                : throw new ArgumentOutOfRangeException(nameof(RetryDelaySeconds), $"Use 0 to {MaxRetryDelaySeconds} seconds.");
+        }
 
         // Local startup entries bind the volume and file ID, plus the stable virtual disk ID
         // when applicable. ConfirmIdentity is a one-time request, never an authority to attach.
@@ -98,6 +114,7 @@ namespace VhdAttachCommon {
             if (this.ReadOnly) { options.Add("readonly"); }
             if (this.NoDriveLetter) { options.Add("nodriveletter"); }
             if (!string.IsNullOrEmpty(this.MountFolder)) { options.Add("mount=" + Uri.EscapeDataString(this.MountFolder)); }
+            if (this.RetryDelaySeconds != 0) { options.Add("retry=" + this.RetryDelaySeconds.ToString(CultureInfo.InvariantCulture)); }
             if (!string.IsNullOrEmpty(this.AutoAttachIdentity)) { options.Add("identity=" + Uri.EscapeDataString(this.AutoAttachIdentity)); }
             if (this.ConfirmIdentity) { options.Add("confirm"); }
 

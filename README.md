@@ -36,6 +36,24 @@ VHD Studio is developed by **Tobias Gundhus ([xGND Software](https://github.com/
 
 ## Features
 
+### Tools
+
+* **Attached images…** lists attached VHD, VHDX, ISO and VSUX images with their size,
+  access mode, mount paths and startup settings. Open the selected image or safely
+  detach a verified local image. Check an unavailable status again before taking action.
+* **Temporary writable disk…** creates a differencing disk beside a detached local
+  VHD or VHDX and attaches the child. The parent stays read-only. After a safe detach,
+  keep both files, explicitly discard the changes or review a merge in Maintenance.
+  Closing the window keeps the session. Reopen it as the same administrator to continue.
+  Check all other children before deliberately clearing the parent's read-only attribute
+  for a merge. Changes to that parent can invalidate other children.
+* **WSL / Docker cleanup…** finds registered WSL 2 images and common Docker Desktop
+  locations. Add a moved image manually. Run `sudo fstrim -v /` inside each selected
+  Linux distribution where supported. Save work and quit Docker Desktop. Optional
+  `wsl --shutdown` stops all distributions. Choose a separate drive for the verified
+  backups. The wizard compacts detached dynamic VHDX files in sequence and reports
+  space reclaimed. It keeps the backups and stops on a failure.
+
 ### Attach & auto-mount
 * Attach / detach from Explorer's context menu (VHD, VHDX, ISO, VSUX), read-only if you like.
 * In **Options**, choose whether double-clicking a VHD or VHDX opens VHD Studio, attaches the
@@ -59,18 +77,23 @@ VHD Studio is developed by **Tobias Gundhus ([xGND Software](https://github.com/
   If the service detects a pending VHDX log, it skips the disk and records the reason in the
   audit log. An interrupted session on a tracked external drive blocks writable auto-mount.
   Open the image in VHD Studio to review recovery or turn off auto-mount.
+  Double-click an entry in Options to edit the access mode, mount location or retry delay
+  and review the last startup result. Choose automatic retries (0) or 1–300 seconds.
+  Use **Run as administrator…** before configuring folder or network mounts.
 * Users without admin rights can attach ordinary disks, because the service does the privileged work.
   The service checks the user's own permissions first, so nobody can attach a file they couldn't open themselves.
 * **VHDX log recovery.** When Windows reports “Access denied” after an interrupted session,
   the main window checks for a pending log before opening the disk. Select **Attach** to
-  review recovery options. By default these include **Repair original with metadata backup…**.
-  The snapshot omits file contents and cannot guarantee undo. Repair requires explicit
-  confirmation even after a read-only Attach attempt. After success, Attach retries once,
-  read-only. VSUX also offers recovery to a full verified copy. Close any programs writing
-  to the image before recovery.
+  review recovery options. **Recover a VHDX copy…** is selected first for local standalone
+  VHDX and VSUX images. It verifies a full working copy and repairs only the copy.
+  Outside strict mode, **Repair original with metadata backup…** changes the original.
+  The snapshot omits file contents and cannot guarantee undo. Both choices require
+  confirmation and allow one read-only attach attempt after recovery. For network VHDX
+  files, use **Maintenance → Repair**. Close programs writing to the image before recovery.
 * **Safe detach.** If files are open, retry or cancel. Cancelling leaves that disk attached.
-  For tracked external images and in strict mode, a normal detach requires Windows to confirm
-  volume locks, flushes of writable volumes, dismounts and detachment. Keep the drive
+  Normal detach requires Windows to confirm volume locks, flushes of writable volumes,
+  dismounts and detachment. Where available, the prompt lists programs that may still
+  be using the volume. Save work and close them yourself. Keep the drive
   connected if any check fails. A forced detach leaves the session warning in place.
 * Mapped network drives are translated to UNC paths so the service can reach them.
 * Each ordinary disk remembers its last drive letter. Attach restores it when available and avoids
@@ -102,8 +125,8 @@ VHD Studio is developed by **Tobias Gundhus ([xGND Software](https://github.com/
   Without a saved hash, the calculated value is for reference only.
 * **Strict data safety…** An administrator can enable this for all users. It requires a
   verified full backup before in-place Maintenance changes, disables forced detach and
-  blocks unattended log replay. For a pending VHDX, use **Maintenance → Repair → Replay log**
-  and attach read-only afterwards. For VSUX, use **Recover a VHDX copy…**.
+  blocks unattended log replay. Recover a separate copy or use **Maintenance → Repair → Replay log**
+  on the original VHDX and attach read-only afterwards. For VSUX, use **Recover a VHDX copy…**.
   Disk Manager and VSUX format changes keep their own safeguards. See the
   [safety model](docs/SAFETY.md#strict-data-safety).
 
@@ -117,8 +140,8 @@ Windows account, reopen the original and repeat the operation.
 |---|---|---|
 | **Safety → Back up or resume…** | **Pause** | **Open partial…** and select the `.partial` file |
 | Local Maintenance backup | **Pause backup** | **Resume partial** and select the `.partial` file |
-| VSUX **Recover a VHDX copy…** | **Pause copy** | **Resume partial** and select the `.vhdx.partial` file |
-| VSUX copy finished but replay never started | Copy complete | **Continue verified copy** and select the finished `.vhdx` |
+| VHDX or VSUX **Recover a VHDX copy…** | **Pause copy** | **Resume partial** and select the `.vhdx.partial` file |
+| Recovery copy finished but replay never started | Copy complete | **Continue verified copy** and select the finished `.vhdx` |
 
 Confirm the operation again. VHD Studio compares saved data with the original and verifies
 the full copy with SHA-256. **New copy** starts over with a fresh destination.
@@ -126,7 +149,7 @@ If power failed, it may offer to save the unverified final bytes separately befo
 them. A mismatch within a saved checkpoint stops the operation. Network Maintenance backups
 must start over. See [backup checks and inspection](docs/SAFETY.md#resumable-backups-and-inspection).
 
-For a completed VSUX copy, keep the `.vhdx.partial.resume` record beside the `.vhdx`.
+For a completed recovery copy, keep the `.vhdx.partial.resume` record beside the `.vhdx`.
 VHD Studio rereads both detached images and asks you to confirm one replay attempt.
 **No** is the default. A restart never triggers repair on its own.
 Replay cannot be paused or resumed. See [VSUX recovery](docs/VSUX.md#recover-after-an-interrupted-session).
@@ -154,11 +177,11 @@ Relocking an already detached VSUX leaves any interrupted-session warning in pla
 read-only to check your files, then use **Detach & lock** on the mounted disk to clear it.
 These actions request administrator approval and run outside the auto-mount service.
 
-By default, when Attach detects a pending log on VSUX or ordinary VHDX, **Repair original
+When Attach detects a pending log on local VSUX or ordinary VHDX, **Repair original
 with metadata backup…** saves and verifies a snapshot before Windows replays the log offline.
 The snapshot size follows the validated image layout and journal; it is not a full backup or
 guaranteed undo. This option requires typing **REPLAY**, modifies the original image and may
-leave VSUX unlocked. For VSUX, **Recover a VHDX copy…** creates and verifies a full working
+leave VSUX unlocked. The default **Recover a VHDX copy…** creates and verifies a full working
 copy and replays only that copy, preserving the source. The recovered VHDX is unprotected.
 Both paths show what will change and continue with read-only attachment after successful
 recovery.
@@ -211,7 +234,7 @@ metadata too. An exported recovery file is optional and is not a full backup.
 | **Soft protection** | Protect a detached standalone VHDX as a single-file VSUX. Stores password information in VHDX metadata and masks eight signature bytes; the data stays unencrypted. Keep a full backup separately. |
 | **Compact** | Returns free space to the host. Full (NTFS/ReFS-aware) or zeroed-blocks-only mode for WSL / Docker `ext4.vhdx`, with optional `wsl --shutdown`. Shows the before/after size. |
 | **Resize** | Grow VHD/VHDX, or shrink VHDX down to the smallest safe size. |
-| **Convert** | VHD ↔ VHDX, dynamic ↔ fixed, 512 / 4K logical sectors. The source file is never modified. |
+| **Convert** | VHD ↔ VHDX, dynamic ↔ fixed. Preserves logical sector size and leaves the source unchanged. |
 | **Differencing disk** | Create a child disk to experiment safely. Merge it back later, or delete it to discard the changes. |
 | **Merge** | Merge a differencing (child) disk into its parent. |
 | **Repair** | Replay the VHDX log, fix a broken parent path (`Set-VHD -ParentPath` equivalent), or reset a duplicate disk identifier. |
@@ -228,11 +251,15 @@ one you confirmed. Pausing or cancelling a backup stops the subsequent operation
 even if the copy has just finished. Keep any verified copy. VSUX soft protection and conversion
 back skip the full backup. Make one separately before proceeding.
 
+Before Merge or Reset identifier, review dependent disks in the image and parent folders
+and known local folders. Use **Include another folder…** for other locations. Scans cover
+direct files only. Check for other children before proceeding, including on offline drives.
+
 Full virtual disk backups and recovery copies require a folder without Windows Encrypting
 File System (EFS) encryption. If the backup would inherit EFS encryption, the operation stops.
-Choose a different physical drive. Manual backups, Maintenance backups and VSUX recovery
+Choose a different physical drive. Manual backups, Maintenance backups and recovery
 copies warn if the destination uses the same physical disk or the app cannot verify that
-the disks are separate. **No** is the default. For VSUX recovery, Windows must also
+the disks are separate. **No** is the default. For copy recovery, Windows must also
 confirm the destination is outside mounted virtual disks before copying begins.
 
 If disk creation or conversion fails or you cancel, an incomplete file may remain.
@@ -248,13 +275,17 @@ Check the reported destination. Never mount an incomplete image. Use a new name 
 * Assign or remove drive letters, and mount volumes in folders.
 * Online/offline, read-only, active flag, and clean.
 * Retrim free space before compacting, and scan or spot-fix the file system.
+  Check the repair result after the disk list refreshes.
 * **Safety first:**
   * The system and boot disks can never be changed.
   * Physical disks are read-only until you explicitly unlock them.
-  * Destructive actions require typed confirmation.
+  * Destructive actions require typed confirmation. Check the disk number, model, serial
+    number when available, capacity and command before confirming.
   * Every change shows the **equivalent PowerShell command** before it runs.
 
-Disk Manager is available from the toolbar (`Ctrl+D`), the Start menu, or `VhdStudio.exe /DiskManager`.
+Open Disk Manager from the Start menu or `VhdStudio.exe /DiskManager` to see all disks.
+The toolbar shortcut (`Ctrl+D`) is available with no image selected or after VHD Studio
+identifies an attached virtual hard disk. Image inspection runs in the background.
 
 
 ## Data safety
@@ -287,8 +318,9 @@ When upgrading from **VHD Attach 4.x**, setup removes the old version and its se
 keeps your auto-mount list. Review and confirm older local entries in **Options** before
 relying on them at startup.
 
-You can switch between the standalone and shared-runtime packages during an upgrade. Setup stops
-the previous service before replacing files; the shared-runtime package uses the globally installed
+You can switch between the standalone and shared-runtime packages during an upgrade. Setup waits
+for the service to become idle or asks you to retry. Finish all disk work before upgrading from
+an older service, which cannot report startup activity. The shared-runtime package uses the globally installed
 .NET 10 runtime even when a previous standalone installation left runtime files in the app folder.
 
 Requires Windows 10 1809 or later, or Windows 11 (x64). Works on Home, Pro and Enterprise.
@@ -318,8 +350,18 @@ scripts. It can list, inspect, create, attach and safely detach VHDX workspaces,
 status. Configure an existing local directory with `--root`; `--allow-write` explicitly delegates
 create, attach and detach, and `--max-size-bytes` bounds capacity. Creation can prepare GPT and one
 NTFS partition on the new image. The Windows service performs privileged work using the caller's
-file access. VSUX retains its interactive password flow. See the [automation guide](docs/product/automation.md)
-for CLI examples, MCP configuration and timeout recovery. Desktop shortcuts remain available:
+file access. VSUX retains its interactive password flow.
+
+Back up, compact, resize or convert detached standalone VHDX images. These operations
+default to a dry run. Execution requires an elevated user, both `--allow-write` and
+`--allow-maintenance`, the expected image ID and `dryRun: false`. Compact and Resize
+require a verified backup. Use `--progress` for JSON progress on stderr. Use
+`operation_pending` to find interrupted requests and review their status before recovery.
+The default Program Files installation includes `Schedule-Maintenance.ps1` for optional
+daily backups or compaction while the administrator who set up the task is signed in.
+See the [automation guide](docs/product/automation.md) for examples and operator recovery.
+
+The desktop supports the following shortcuts.
 
 ```text
 VhdStudio.exe "disk.vhdx"                           Open a disk
@@ -342,6 +384,12 @@ still write the eight signature bytes. Passwords are entered interactively, neve
 and **1** on failure. In a batch, a failure takes precedence over cancellation. Cancelling
 an ordinary disk's files-in-use prompt skips that disk and reports it as still attached.
 
+
+## Reporting problems
+
+When reporting an unexpected error, review the sanitized
+preview locally before opening GitHub. Opening the issue form sends those details to GitHub.
+The generated diagnostics omit exception messages, file paths and raw stack traces.
 
 ## Building
 

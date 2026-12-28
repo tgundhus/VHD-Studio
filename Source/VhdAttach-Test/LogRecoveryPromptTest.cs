@@ -12,6 +12,19 @@ using VhdStudio.Vsux;
 namespace VhdAttachTest {
     [TestClass]
     public class LogRecoveryPromptTest {
+        [STATestMethod]
+        [TestCategory("Quick")]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void PendingImageDefaultsToCopyAndStrictModeExcludesMetadataReplay(bool strict) {
+            using var prompt = LogRecoveryPrompt.CreateRecoveryChoice(strict);
+            var methods = VsuxCreationTest.Descendants(prompt).OfType<ComboBox>().Single();
+            Assert.AreEqual("Recover a VHDX copy…", methods.SelectedItem);
+            CollectionAssert.AreEqual(new[] {
+                "Recover a VHDX copy…", strict ? "Open Maintenance → Repair…" : "Repair original with metadata backup"
+            }, methods.Items.Cast<string>().ToArray());
+        }
+
         [TestMethod]
         public void Inspection_PumpsUiMessagesWhileWorkerReadsMetadata() {
             VsuxCreationTest.RunSta(() => {

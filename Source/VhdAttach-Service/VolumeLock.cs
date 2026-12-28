@@ -15,11 +15,13 @@ namespace VhdAttachCommon {
     /// Thrown when a volume cannot be locked because files on it are open.
     /// </summary>
     internal sealed class VolumeInUseException : InvalidOperationException {
-        public VolumeInUseException(IList<string> volumes)
+        public VolumeInUseException(IList<string> volumes, int[] processIds = null)
             : base(string.Format("Files are open on {0}. Close all programs and Explorer windows using {1} and try again; continuing anyway may lose unsaved data.", string.Join(", ", volumes), (volumes.Count == 1) ? "it" : "them")) {
             this.Volumes = volumes;
+            this.ProcessIds = processIds ?? [];
         }
         public IList<string> Volumes { get; }
+        internal int[] ProcessIds { get; }
     }
 
 
@@ -181,14 +183,16 @@ namespace VhdAttachCommon {
                 }, NativeMethods.FlushFileBuffers, handle => {
                     int bytes = 0;
                     return NativeMethods.DeviceIoControl(handle, NativeMethods.FSCTL_DISMOUNT_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, ref bytes, IntPtr.Zero);
-                });
+                }, VolumeUsage.Query);
         }
 
         internal static VolumeLock AcquireCore(IList<string> volumeNames, IList<string> displayNames, bool force,
                 bool requireSafeRemoval, bool readOnly, Func<string, SafeFileHandle> open, Func<SafeFileHandle, bool> tryLock,
-                Func<SafeFileHandle, bool> flush, Func<SafeFileHandle, bool> dismount) {
+                Func<SafeFileHandle, bool> flush, Func<SafeFileHandle, bool> dismount,
+                Func<SafeFileHandle, int[]> findUsers = null) {
             var result = new VolumeLock();
             var inUse = new List<string>();
+            var users = new HashSet<int>();
             try {
                 for (int i = 0; i < volumeNames.Count; i++) {
                     var handle = open(volumeNames[i]);
@@ -198,9 +202,12 @@ namespace VhdAttachCommon {
                     }
                     result.Handles.Add(handle);
                     if (!requireSafeRemoval) { flush(handle); } //legacy callers can include unformatted and write-protected volumes
-                    if (!tryLock(handle) && (!force || requireSafeRemoval)) { inUse.Add(displayNames[i]); }
+                    if (!tryLock(handle) && (!force || requireSafeRemoval)) {
+                        inUse.Add(displayNames[i]);
+                        if (findUsers != null) { users.UnionWith(findUsers(handle)); }
+                    }
                 }
-                if (inUse.Count > 0) { throw new VolumeInUseException(inUse); }
+                if (inUse.Count > 0) { throw new VolumeInUseException(inUse, users.Take(32).ToArray()); }
                 // Check all locks before flushing. Hold them through the detach so another writer
                 // cannot invalidate the flush. Never dismount any volume after a failed flush.
                 if (requireSafeRemoval && !readOnly) {

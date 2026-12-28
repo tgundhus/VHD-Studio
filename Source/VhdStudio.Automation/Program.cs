@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -31,8 +32,13 @@ namespace VhdStudio.Automation {
                         success = true,
                         operation = "capabilities",
                         data = new {
-                            operations = new[] { "image_list", "image_inspect", "image_create", "image_attach", "image_detach", "operation_status" },
+                            operations = new[] { "image_list", "image_inspect", "image_create", "image_attach", "image_detach",
+                                "image_backup", "image_compact", "image_resize", "image_convert", "operation_status", "operation_pending", "operation_reconcile" },
+                            cliOnly = new[] { "operation_reconcile" },
                             formats = new[] { "vhdx" },
+                            conversionOutputs = new[] { "vhdx", "vhd" },
+                            maintenanceDefaultsToDryRun = true,
+                            maintenanceRequiresAdditionalGrant = true,
                             mcpTransport = "stdio",
                             mutationsRequireAllowWrite = true,
                             defaultMaxSizeBytes = DefaultMaxSize,
@@ -41,7 +47,8 @@ namespace VhdStudio.Automation {
                     return 0;
                 }
                 if (options.Root == null) { throw new ArgumentException("--root must name an existing local image directory."); }
-                using var operations = new AutomationOperations(options.Root, options.MaxSizeBytes, options.AllowWrite);
+                using var operations = new AutomationOperations(options.Root, options.MaxSizeBytes, options.AllowWrite,
+                    options.AllowMaintenance, options.BackupRoot, options.AllowSameDiskBackup, options.ConfirmRecovery);
                 if (options.Mcp) {
                     var builder = Host.CreateApplicationBuilder(Array.Empty<string>());
                     builder.Logging.ClearProviders();
@@ -59,9 +66,20 @@ namespace VhdStudio.Automation {
                     : Console.IsInputRedirected ? Console.In : new StringReader("{}");
                 using var document = JsonDocument.Parse(ReadBounded(input), new JsonDocumentOptions { MaxDepth = 16 });
                 if (document.RootElement.ValueKind != JsonValueKind.Object) { throw new ArgumentException("Operation input must be a JSON object."); }
-                var result = operations.Execute(options.Operation, document.RootElement);
+                using var cancellation = new CancellationTokenSource();
+                void Cancel(object sender, ConsoleCancelEventArgs e) {
+                    // Never let Ctrl+C tear down a native resize in progress.
+                    e.Cancel = true;
+                    cancellation.Cancel();
+                }
+                Console.CancelKeyPress += Cancel;
+                AutomationResult result;
+                try {
+                    result = operations.Execute(options.Operation, document.RootElement,
+                        options.Progress ? p => Console.Error.WriteLine(JsonSerializer.Serialize(p, JsonOptions)) : null, cancellation.Token);
+                } finally { Console.CancelKeyPress -= Cancel; }
                 Console.WriteLine(JsonSerializer.Serialize(result, JsonOptions));
-                return result.Success ? 0 : 1;
+                return result.Success ? 0 : result.Error?.Code == "invalid_argument" ? 2 : 1;
             } catch (Exception error) {
                 var json = JsonSerializer.Serialize(new {
                     success = false,
@@ -93,8 +111,13 @@ namespace VhdStudio.Automation {
             internal string Root;
             internal string Operation;
             internal string InputFile;
+            internal string BackupRoot;
+            internal string ConfirmRecovery;
             internal long MaxSizeBytes = DefaultMaxSize;
             internal bool AllowWrite;
+            internal bool AllowMaintenance;
+            internal bool AllowSameDiskBackup;
+            internal bool Progress;
             internal bool Mcp;
             internal bool Help;
 
@@ -108,6 +131,11 @@ namespace VhdStudio.Automation {
                         case "--help": case "-h": result.Help = true; break;
                         case "--mcp": result.Mcp = true; break;
                         case "--allow-write": result.AllowWrite = true; break;
+                        case "--allow-maintenance": result.AllowMaintenance = true; break;
+                        case "--allow-same-disk-backup": result.AllowSameDiskBackup = true; break;
+                        case "--backup-root": result.BackupRoot = Value(args, ref i); break;
+                        case "--confirm-recovery": result.ConfirmRecovery = Value(args, ref i); break;
+                        case "--progress": result.Progress = true; break;
                         case "--root": result.Root = Value(args, ref i); break;
                         case "--input": result.InputFile = Value(args, ref i); break;
                         case "--max-size-bytes":
@@ -122,6 +150,10 @@ namespace VhdStudio.Automation {
                     }
                 }
                 if (result.Mcp && (result.Operation != null || result.InputFile != null)) { throw new ArgumentException("--mcp cannot be combined with a CLI operation or --input."); }
+                if (result.Mcp && result.Progress) { throw new ArgumentException("MCP uses progress tokens. Use --progress only with the CLI."); }
+                if (result.ConfirmRecovery != null && result.Operation != "operation_reconcile") {
+                    throw new ArgumentException("--confirm-recovery applies only to the CLI operation_reconcile command.");
+                }
                 return result;
             }
 
@@ -153,15 +185,36 @@ namespace VhdStudio.Automation {
               image_create     {"path":"example.vhdx","sizeBytes":1073741824,"prepare":true,"fixedSize":false}
               image_attach     {"path":"example.vhdx","readOnly":true}
               image_detach     {"path":"example.vhdx"}
+              image_backup     {"path":"example.vhdx","destination":"copy.vhdx"}
+              image_compact    {"path":"example.vhdx","backupPath":"before.vhdx","zeroOnly":false}
+              image_resize     {"path":"example.vhdx","backupPath":"before.vhdx","sizeBytes":2147483648}
+              image_convert    {"path":"example.vhdx","destination":"copy.vhd","fixedSize":false}
               operation_status {"requestId":"UUID returned by an earlier mutation"}
+              operation_pending {"path":"example.vhdx"}
+              operation_reconcile {"path":"example.vhdx","requestId":"UUID","expectedImageId":"UUID"}
+
+            Backup, compact, resize and convert default to dryRun:true. For execution add
+            dryRun:false and expectedImageId from inspection. Use --allow-write --allow-maintenance
+            as an elevated Windows user. Only detached, clean standalone VHDX images are supported.
+            Pass the dry run's selection as expectedSelection to reject a replaced source file,
+            workspace or destination folder. You can choose a fresh name in the same folder.
+            Conversion creates a new VHDX or VHD inside --root. Compact and resize first make a
+            verified copy. Backup outputs use --backup-root DIRECTORY (defaults to --root).
+            Use a separate physical disk or explicitly accept the risk with --allow-same-disk-backup.
+            --progress emits JSON lines on stderr. MCP clients can supply a progress token.
+
+            After manual recovery, only the CLI permits operation_reconcile. Use --allow-write
+            --confirm-recovery UUID matching the unresolved request. Confirm an output with
+            expectedDestinationImageId when present. For a verified missing file, replace its
+            ID with confirmMissing:true or confirmDestinationMissing:true respectively.
 
             Mutation inputs accept an optional requestId UUID. Reuse it only for the identical
             request. Attach/detach also accept expectedImageId from inspection to reject stale
             selections. Inspect final state after an unknown outcome; never retry with a new ID.
 
             MCP uses stdio, with protocol data on stdout and diagnostics on stderr. Run it as
-            the intended Windows user. Privileged disk work uses the VHD Studio service.
-            This release supports VHDX only; VSUX continues to use its interactive password flow.
+            the intended Windows user. Create, attach and detach use the VHD Studio service.
+            VSUX continues to use its interactive password flow.
             """;
     }
 }

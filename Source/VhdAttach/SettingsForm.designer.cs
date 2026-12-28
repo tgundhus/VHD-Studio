@@ -53,10 +53,13 @@ namespace VhdAttach {
             this.buttonVhdReadOnly = new System.Windows.Forms.ToolStripButton();
             this.buttonVhdRemove = new System.Windows.Forms.Button();
             this.buttonVhdAdd = new System.Windows.Forms.Button();
+            this.buttonEditAutoAttach = new System.Windows.Forms.Button();
+            this.buttonOpenElevated = new System.Windows.Forms.Button();
             this.buttonConfirmImage = new System.Windows.Forms.Button();
             this.listAutoAttach = new System.Windows.Forms.ListView();
             this.columnFileName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.columnIdentity = new System.Windows.Forms.ColumnHeader();
+            this.columnLastStartup = new System.Windows.Forms.ColumnHeader();
             this.imagesAutoAttach = new System.Windows.Forms.ImageList(this.components);
             this.btnRepairExplorer = new System.Windows.Forms.Button();
             this.btnExplorerDiagnostics = new System.Windows.Forms.Button();
@@ -266,6 +269,8 @@ namespace VhdAttach {
             this.groupAutoAttach.Controls.Add(this.toolVhdOrder);
             this.groupAutoAttach.Controls.Add(this.buttonVhdRemove);
             this.groupAutoAttach.Controls.Add(this.buttonVhdAdd);
+            this.groupAutoAttach.Controls.Add(this.buttonEditAutoAttach);
+            this.groupAutoAttach.Controls.Add(this.buttonOpenElevated);
             this.groupAutoAttach.Controls.Add(this.buttonConfirmImage);
             this.groupAutoAttach.Controls.Add(this.listAutoAttach);
             this.groupAutoAttach.Location = new System.Drawing.Point(12, 302);
@@ -338,9 +343,9 @@ namespace VhdAttach {
             // 
             this.buttonVhdRemove.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.buttonVhdRemove.Enabled = false;
-            this.buttonVhdRemove.Location = new System.Drawing.Point(112, 181);
+            this.buttonVhdRemove.Location = new System.Drawing.Point(92, 181);
             this.buttonVhdRemove.Name = "buttonVhdRemove";
-            this.buttonVhdRemove.Size = new System.Drawing.Size(100, 28);
+            this.buttonVhdRemove.Size = new System.Drawing.Size(86, 28);
             this.buttonVhdRemove.TabIndex = 3;
             this.buttonVhdRemove.Text = "&Remove";
             this.buttonVhdRemove.UseVisualStyleBackColor = true;
@@ -351,23 +356,46 @@ namespace VhdAttach {
             this.buttonVhdAdd.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.buttonVhdAdd.Location = new System.Drawing.Point(6, 181);
             this.buttonVhdAdd.Name = "buttonVhdAdd";
-            this.buttonVhdAdd.Size = new System.Drawing.Size(100, 28);
+            this.buttonVhdAdd.Size = new System.Drawing.Size(80, 28);
             this.buttonVhdAdd.TabIndex = 2;
             this.buttonVhdAdd.Text = "&Add";
             this.buttonVhdAdd.UseVisualStyleBackColor = true;
             this.buttonVhdAdd.Click += new System.EventHandler(this.buttonVhdAdd_Click);
             //
+            // buttonEditAutoAttach
+            //
+            this.buttonEditAutoAttach.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left;
+            this.buttonEditAutoAttach.Enabled = false;
+            this.buttonEditAutoAttach.Location = new System.Drawing.Point(184, 181);
+            this.buttonEditAutoAttach.Name = "buttonEditAutoAttach";
+            this.buttonEditAutoAttach.Size = new System.Drawing.Size(94, 28);
+            this.buttonEditAutoAttach.TabIndex = 4;
+            this.buttonEditAutoAttach.Text = "Ed&it…";
+            this.buttonEditAutoAttach.UseVisualStyleBackColor = true;
+            this.buttonEditAutoAttach.Click += new System.EventHandler(this.EditAutoAttach);
+            //
             // buttonConfirmImage
             //
             this.buttonConfirmImage.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left;
             this.buttonConfirmImage.Enabled = false;
-            this.buttonConfirmImage.Location = new System.Drawing.Point(218, 181);
+            this.buttonConfirmImage.Location = new System.Drawing.Point(284, 181);
             this.buttonConfirmImage.Name = "buttonConfirmImage";
-            this.buttonConfirmImage.Size = new System.Drawing.Size(165, 28);
-            this.buttonConfirmImage.TabIndex = 4;
+            this.buttonConfirmImage.Size = new System.Drawing.Size(146, 28);
+            this.buttonConfirmImage.TabIndex = 5;
             this.buttonConfirmImage.Text = "&Confirm image…";
             this.buttonConfirmImage.UseVisualStyleBackColor = true;
             this.buttonConfirmImage.Click += new System.EventHandler(this.buttonConfirmImage_Click);
+            //
+            // buttonOpenElevated
+            //
+            this.buttonOpenElevated.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right;
+            this.buttonOpenElevated.Location = new System.Drawing.Point(436, 181);
+            this.buttonOpenElevated.Name = "buttonOpenElevated";
+            this.buttonOpenElevated.Size = new System.Drawing.Size(194, 28);
+            this.buttonOpenElevated.TabIndex = 6;
+            this.buttonOpenElevated.Text = "Run as administrator…";
+            this.buttonOpenElevated.UseVisualStyleBackColor = true;
+            this.buttonOpenElevated.Click += new System.EventHandler(this.OpenElevatedOptions);
             // 
             // listAutoAttach
             // 
@@ -376,7 +404,8 @@ namespace VhdAttach {
             | System.Windows.Forms.AnchorStyles.Right)));
             this.listAutoAttach.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
             this.columnFileName,
-            this.columnIdentity});
+            this.columnIdentity,
+            this.columnLastStartup});
             this.listAutoAttach.FullRowSelect = true;
             this.listAutoAttach.GridLines = true;
             this.listAutoAttach.HeaderStyle = System.Windows.Forms.ColumnHeaderStyle.Nonclickable;
@@ -392,6 +421,7 @@ namespace VhdAttach {
             this.listAutoAttach.UseCompatibleStateImageBehavior = false;
             this.listAutoAttach.View = System.Windows.Forms.View.Details;
             this.listAutoAttach.SelectedIndexChanged += new System.EventHandler(this.listAutoAttach_SelectedIndexChanged);
+            this.listAutoAttach.ItemActivate += new System.EventHandler(this.EditAutoAttach);
             this.listAutoAttach.PreviewKeyDown += new System.Windows.Forms.PreviewKeyDownEventHandler(this.listAutoAttach_PreviewKeyDown);
             // 
             // columnFileName
@@ -400,6 +430,8 @@ namespace VhdAttach {
             this.columnFileName.Width = 200;
             this.columnIdentity.Text = "Image identity";
             this.columnIdentity.Width = 235;
+            this.columnLastStartup.Text = "Last startup";
+            this.columnLastStartup.Width = 160;
             // 
             // imagesAutoAttach
             // 
@@ -488,10 +520,13 @@ namespace VhdAttach {
         private System.Windows.Forms.GroupBox groupAutoAttach;
         private System.Windows.Forms.Button buttonVhdRemove;
         private System.Windows.Forms.Button buttonVhdAdd;
+        private System.Windows.Forms.Button buttonEditAutoAttach;
+        private System.Windows.Forms.Button buttonOpenElevated;
         private System.Windows.Forms.Button buttonConfirmImage;
         private System.Windows.Forms.ListView listAutoAttach;
         private System.Windows.Forms.ColumnHeader columnFileName;
         private System.Windows.Forms.ColumnHeader columnIdentity;
+        private System.Windows.Forms.ColumnHeader columnLastStartup;
         private System.Windows.Forms.ToolStrip toolVhdOrder;
         private System.Windows.Forms.ToolStripButton buttonMoveVhdUp;
         private System.Windows.Forms.ToolStripButton buttonMoveVhdDown;

@@ -14,6 +14,11 @@
     dotnet build Source\VhdStudio.sln
     dotnet test  Source\VhdStudio.sln
 
+Run the quick safety, desktop and automation regressions without mounting disks or
+installing a service. After building the Debug configuration, run
+
+    dotnet Source\VhdAttach-Test\bin\Debug\net10.0-windows\VhdAttachTest.dll --filter "TestCategory=Quick"
+
 The default tests include disposable VHDX files and read-only disk-layout queries. The elevated
 data-safety suite also attaches and formats its own disposable disks; run it as an administrator.
 
@@ -29,10 +34,11 @@ with an interactive password prompt; they do not require the service or pass pas
 
 The headless JSON CLI and local MCP server build as `Source/VhdStudio.Automation`. Run
 `dotnet run --project Source\VhdStudio.Automation -- --help` for options. Its VHDX mutations need
-the matching service build; keep the automation process under the intended Windows user. Run
+the matching service build for create, attach and detach. Offline maintenance runs in
+the automation process and requires separate grants and elevation. Run
 `pwsh -File Source\VhdStudio.Automation\Smoke-Test.ps1` after building for CLI/MCP protocol checks.
 See [the automation guide](docs/product/automation.md) for explicit directory/write grants and
-the opt-in elevated end-to-end test. Publishing includes the automation executable and dependencies
+the opt-in elevated end-to-end test. Publishing includes the CLI, scheduling script and dependencies
 in both installer types.
 
 
@@ -78,7 +84,8 @@ release source, then create a matching tag and GitHub release with both signed i
 Use the changelog for the release notes, including VSUX's experimental status and recovery limits.
 
 The workflow also runs `Setup\Test-Installer.ps1` on its disposable Windows runner. It installs
-5.1.0, exercises hung and lingering service processes, switches both installer types, checks app
+5.1.0, checks that a busy service defers upgrades, exercises hung and lingering processes,
+switches both installer types, checks app
 and service runtime loading, upgrades to a different install directory, and uninstalls. The
 relocation checks require VHD/VHDX and ISO defaults to survive the upgrade and VHD Studio's
 default values and commands to be removed on uninstall while Windows' Mount commands remain.

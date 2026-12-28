@@ -98,18 +98,7 @@ namespace VhdAttach {
                 }
                 try {
                     // Permanent lifetime preserves the disk if safe detach is refused; never force it.
-                    var volumes = Volume.GetVolumesOnPhysicalDrive(image.GetAttachedPath()).ToList();
-                    using (VolumeLock.Acquire(volumes.Select(v => v.VolumeName).ToList(), volumes.Select(v => v.DriveLetter2 ?? v.VolumeName).ToList(), force: false)) {
-                        image.Detach();
-                    }
-                    var stillAttached = true;
-                    try { image.GetAttachedPath(); }
-                    catch (IOException) {
-                        // This wrapper maps only ERROR_DEV_NOT_EXIST to IOException;
-                        // all other native failures remain Win32Exception and abort.
-                        stillAttached = false;
-                    }
-                    if (stillAttached) { throw new IOException("The new disk is still attached."); }
+                    VolumeLock.DetachVerified(image);
                 } catch (Exception detachError) {
                     throw new IOException("The new disk could not be safely detached. Keep the image and close any programs using it before detaching; it has not been soft protected."
                         + Environment.NewLine + (failure == null ? "" : failure.Message + Environment.NewLine) + detachError.Message, detachError);

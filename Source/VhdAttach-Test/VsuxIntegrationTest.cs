@@ -151,6 +151,7 @@ namespace VhdAttachTest {
                         try {
                             timer.Start();
                             ((ToolStripSplitButton)Command(form, "mnuAttach")).PerformButtonClick();
+                            MainFormRefreshTest.Wait(form.RefreshTask);
                         } finally {
                             timer.Stop();
                             var remaining = OwnedDialogs(form);
@@ -318,7 +319,9 @@ namespace VhdAttachTest {
 
         private static void RefreshCommands(VhdAttach.MainForm form, string path) {
             typeof(VhdAttach.MainForm).GetMethod("UpdateData", PrivateInstance).Invoke(form, new object[] { path });
+            MainFormRefreshTest.Wait(form.RefreshTask);
             typeof(VhdAttach.MainForm).GetMethod("tmrUpdateMenu_Tick", PrivateInstance).Invoke(form, new object[] { null, EventArgs.Empty });
+            MainFormRefreshTest.Wait(form.RefreshTask);
         }
 
         private static void AssertCommands(VhdAttach.MainForm form, bool canLock) {

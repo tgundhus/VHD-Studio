@@ -123,6 +123,48 @@ namespace VhdAttachTest {
         }
 
         [TestMethod]
+        [TestCategory("Quick")]
+        public void RecoveredVhdxMustBeCleanAndCanOnlyRetryOnceReadOnly() {
+            var attempts = 0;
+            PipeResponse Attach(string path, bool readOnly, bool initialize, string avoidLetters) {
+                attempts++;
+                Assert.AreEqual(Destination, path);
+                Assert.IsTrue(readOnly);
+                Assert.IsFalse(initialize);
+                Assert.AreEqual("YZ", avoidLetters);
+                return new PipeResponse(true, "Pending again", "LogReplayRequired");
+            }
+            File.WriteAllBytes(Destination, VsuxRecoveryTest.CreateStructuralFixture());
+            Assert.ThrowsExactly<InvalidOperationException>(() => AttachForm.AttachRecovered(Destination, "YZ", Attach));
+            Assert.AreEqual(1, attempts);
+            VsuxRecoveryTest.AddPendingLog(Destination, masked: false, keepVhdx: true);
+            Assert.ThrowsExactly<InvalidOperationException>(() => AttachForm.AttachRecovered(Destination, "YZ", Attach));
+            Assert.AreEqual(1, attempts);
+        }
+
+        [TestMethod]
+        [TestCategory("Quick")]
+        public void OrdinaryRecoveryRequiresASeparateStandaloneVhdx() {
+            var source = PendingVhdx();
+            // The two source gates precede the shared copy and replay path. No native disk is needed.
+            ResumableBackup.RequireRecoveryPaths(source, Destination);
+            using (File.OpenRead(source)) {
+                VhdStudio.Vsux.VhdxLogRecovery.RequirePendingCopySource(source);
+            }
+            Assert.ThrowsExactly<ArgumentException>(() => VsuxRecovery.CreateCopy(source, source, null, default, continueVerified: true));
+            Assert.ThrowsExactly<ArgumentException>(() => VsuxRecovery.CreateCopy(source, Destination + ".avhdx", null, default));
+            using (var writer = File.OpenWrite(source)) { writer.Write("vsuxlock"u8); }
+            Assert.ThrowsExactly<InvalidDataException>(() => VhdStudio.Vsux.VhdxLogRecovery.RequirePendingCopySource(source));
+            using (var writer = File.OpenWrite(source)) {
+                writer.Write("vhdxfile"u8);
+                writer.Position = 2 * 1024 * 1024 + 65536 + 4; // Fixture's File Parameters flags.
+                writer.WriteByte(2); // HasParent
+            }
+            Assert.ThrowsExactly<NotSupportedException>(() => VhdStudio.Vsux.VhdxLogRecovery.RequirePendingCopySource(source));
+            Assert.IsFalse(File.Exists(Destination) || File.Exists(Partial) || File.Exists(Receipt));
+        }
+
+        [TestMethod]
         [DataRow(false)]
         [DataRow(true)]
         public void CompletedRecoveryCopyCanBeRecheckedAndDeclinedWithoutBeingRewritten(bool masked) {

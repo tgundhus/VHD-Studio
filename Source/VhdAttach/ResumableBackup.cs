@@ -21,6 +21,20 @@ namespace VhdAttach {
         internal static bool IsSupported(string source) =>
             Path.GetExtension(source)?.ToLowerInvariant() is ".vhd" or ".vhdx" or ".avhd" or ".avhdx" or ".vsux";
 
+        internal static void RequireFileSize(long length, string fileSystem) {
+            if (length > uint.MaxValue && fileSystem.StartsWith("FAT", StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException("The destination file system cannot hold an image this large. Choose a different drive.");
+            }
+        }
+
+        internal static void RequireRecoveryPaths(string source, string destination) {
+            if (Path.GetExtension(source)?.ToLowerInvariant() is not (".vhdx" or ".vsux")
+                || !string.Equals(Path.GetExtension(destination), ".vhdx", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(source, destination, StringComparison.OrdinalIgnoreCase)) {
+                throw new ArgumentException("Choose a standalone VHDX or VSUX source and a separate VHDX recovery copy.");
+            }
+        }
+
         private sealed class OperationProgress(IProgress<VirtualDiskProgress> target, long length) : IProgress<Progress> {
             public void Report(Progress p) => target.Report(new VirtualDiskProgress(
                 p.Phase == "Verifying" ? length + p.Current : p.Current, 2 * length, p.Phase));
@@ -37,9 +51,7 @@ namespace VhdAttach {
             source = LocalPath(source);
             destination = LocalPath(destination);
             bool recovery = purpose == Purpose.RecoveryCopy;
-            if (recovery && (!source.EndsWith(".vsux", StringComparison.OrdinalIgnoreCase) || !destination.EndsWith(".vhdx", StringComparison.OrdinalIgnoreCase))) {
-                throw new ArgumentException("Choose a VSUX source and a new VHDX recovery copy.");
-            }
+            if (recovery) { RequireRecoveryPaths(source, destination); }
             if (!recovery && (!IsSupported(source) || !string.Equals(Path.GetExtension(source), Path.GetExtension(destination), StringComparison.OrdinalIgnoreCase))) {
                 throw new ArgumentException("Choose a new backup with the same disk image extension as the original.");
             }
@@ -49,9 +61,7 @@ namespace VhdAttach {
             if (VirtualDiskImage.IsAttached(original.FinalPath)) { throw new IOException("Safely detach the image before backing it up."); }
             var length = RandomAccess.GetLength(input);
             if (length == 0) { throw new IOException("The selected image is empty."); }
-            if (length > uint.MaxValue && new DriveInfo(Path.GetPathRoot(destination)).DriveFormat.StartsWith("FAT", StringComparison.OrdinalIgnoreCase)) {
-                throw new IOException("The destination file system cannot hold an image this large. Choose a different drive.");
-            }
+            RequireFileSize(length, new DriveInfo(Path.GetPathRoot(destination)).DriveFormat);
             var partial = destination + ".partial";
             var checkpoint = partial + ".resume";
             if (Path.Exists(destination) || (!resume && (Path.Exists(partial) || Path.Exists(checkpoint)))) {
@@ -95,6 +105,9 @@ namespace VhdAttach {
                         }
                         var preserved = partial + ".unverified-" + offset + "-" + Guid.NewGuid().ToString("N");
                         if (!confirmTail(preserved, saved - offset)) { throw new OperationCanceledException(token); }
+                        // The preserved tail and remaining copy share a volume. The existing
+                        // bytes in the partial are overwritten, so charge for the tail once.
+                        RequireRoom(destination, length - saved, saved - offset);
                         PreserveTail(output, preserved, offset, saved, compare, token);
                         saved = offset;
                         break;
@@ -222,8 +235,12 @@ namespace VhdAttach {
             }
         }
 
-        private static void RequireRoom(string destination, long bytes) {
-            if (new DriveInfo(Path.GetPathRoot(destination)).AvailableFreeSpace - Reserve < bytes) {
+        private static void RequireRoom(string destination, long remaining, long tail = 0) =>
+            RequireRoom(VirtualDiskBackup.GetFreeSpace(destination), remaining, tail);
+
+        internal static void RequireRoom(long available, long remaining, long tail) {
+            var bytes = checked(remaining + tail);
+            if (available - Reserve < bytes) {
                 throw new IOException($"Not enough free space. The backup needs {Math.Ceiling(bytes / 1048576.0):N0} MiB more, plus 256 MiB of free space.");
             }
         }
@@ -263,7 +280,6 @@ namespace VhdAttach {
         }
 
         private static void PreserveTail(SafeFileHandle partial, string path, long start, long end, byte[] buffer, CancellationToken token) {
-            RequireRoom(path, end - start);
             using var copy = File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             for (long offset = start; offset < end;) {

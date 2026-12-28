@@ -258,3 +258,15 @@ Read this when you want to know what changed in the documentation and when. Appe
 - Published the [5.3.0 changelog](../CHANGELOG.md#530) covering recovery and resumable
   backups, external drives, startup image checks, Explorer actions, installer fixes
   and VHDX automation.
+
+## 2026-12-28
+- Updated the [safety model](SAFETY.md), [VSUX guide](VSUX.md) and
+  [automation guide](product/automation.md) for verified detach, copy recovery,
+  startup retries, maintenance safeguards, scheduling and interrupted operations.
+- Updated the [proposal](PROPOSAL.md), [README](../README.md), [website and FAQ](../site/index.html)
+  and [unreleased changes](../CHANGELOG.md#unreleased) for the desktop tools, storage
+  checks, startup editor, installer behavior and automation commands.
+- Documented the fast regression filter and hosted installer checks in [BUILD.md](../BUILD.md).
+- Clarified dashboard identity checks and workspace reservations in [data safety](SAFETY.md).
+  Updated the [automation guide](product/automation.md) for pending requests across roots,
+  dependency scans after relocation and the FAT32 backup limit.

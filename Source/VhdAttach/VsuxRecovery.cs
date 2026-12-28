@@ -14,9 +14,7 @@ namespace VhdAttach {
             cancellationToken.ThrowIfCancellationRequested();
             var source = Path.GetFullPath(sourcePath);
             var target = Path.GetFullPath(destination);
-            if (!VsuxOperations.IsVsuxPath(source) || !string.Equals(Path.GetExtension(target), ".vhdx", StringComparison.OrdinalIgnoreCase)) {
-                throw new ArgumentException("Choose a VSUX source and a new VHDX destination.");
-            }
+            ResumableBackup.RequireRecoveryPaths(source, target);
             using var sourceGuard = PathGuard.Open(source, directory: false, rejectHardLinks: true);
             using var targetFolder = PathGuard.Open(Path.GetDirectoryName(target), directory: true, rejectHardLinks: false);
             if (continueVerified) {
@@ -26,9 +24,7 @@ namespace VhdAttach {
             CopyPreflight.RequireRecoveryFolder(targetFolder.FinalPath);
             source = sourceGuard.FinalPath;
             using var input = File.OpenHandle(source, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
-            if (!VsuxOperations.NeedsLogReplay(source)) {
-                throw new IOException("The original VSUX no longer has a pending log. No recovery copy was changed.");
-            }
+            VhdxLogRecovery.RequirePendingCopySource(source);
             string digest = null;
             string copyIdentity = null;
             DateTime writeTime = default;
@@ -72,8 +68,9 @@ namespace VhdAttach {
                 var size = Ui.FormatSize(new FileInfo(sourcePath).Length);
                 var message = "Attach stopped because this image has a pending VHDX log, which can follow an interrupted session.\n\n"
                     + "Recover a separate VHDX copy and attach it read-only? VHD Studio verifies the full " + size
-                    + " copy before Windows replays its log. The original VSUX stays unchanged.\n\n"
-                    + "The recovered copy is unprotected. Copying can be paused. Log replay cannot be interrupted. Recovery cannot restore writes that never reached the drive.";
+                    + " copy before Windows replays its log. The original image stays unchanged.\n\n"
+                    + (VsuxOperations.IsVsuxPath(sourcePath) ? "The recovered copy is unprotected. " : "")
+                    + "Copying can be paused. Log replay cannot be interrupted. Recovery cannot restore writes that never reached the drive.";
                 var choice = CopyDestination.Choose(owner, Path.ChangeExtension(sourcePath, ".recovered.vhdx"), "Recover a VHDX copy", message, recovery: true);
                 if (choice == null) { return new(DialogResult.Cancel); }
                 var status = VsuxForm.RunOperation(owner, "Recover", sourcePath, destination: choice.Path, resumeCopy: choice.Resume, continueVerified: choice.ContinueVerified);

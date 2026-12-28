@@ -22,6 +22,7 @@ namespace VhdAttach {
 
         private void SettingsForm_Load(object sender, EventArgs e) {
             checkVhdDetachDrive.Visible = false; // Legacy, unsupported on Windows 8 and later.
+            buttonOpenElevated.Visible = !Ui.IsElevated;
             InitialExplorerSettings = ExplorerSettings.ReadMachine();
             var vhd = InitialExplorerSettings.Vhd;
             var iso = InitialExplorerSettings.Iso;
@@ -37,10 +38,17 @@ namespace VhdAttach {
             comboDefaultIso.SelectedIndex = iso.Action == ExplorerDefaultAction.Open ? 1
                 : iso.Action == ExplorerDefaultAction.AttachReadOnly ? 2 : 0;
             ShowAssociationStatus(InitialExplorerSettings, warn: false);
-            InitialAutoAttach = ServiceSettings.AutoAttachVhdList;
+            var startup = ServiceSettings.ReadAutoAttachSettings();
+            InitialAutoAttach = startup.Entries;
+            if (startup.Error != null) {
+                groupAutoAttach.Enabled = false;
+                Shown += (_, _) => Medo.MessageBox.ShowWarning(this, startup.Error +
+                    "\n\nAuto-mount editing is disabled to preserve your saved list. Ask an administrator to check AutoAttachVhdList.");
+            }
+            var startupResults = ServiceSettings.GetAutoAttachResults();
             var selected = FileWithOptionsCollection.FindEntry(InitialAutoAttach, SelectedImagePath);
             foreach (var fwo in InitialAutoAttach) {
-                var item = new ListViewVhdItem(fwo);
+                var item = new ListViewVhdItem(fwo, lastStartup: ServiceSettings.FindAutoAttachResult(startupResults, fwo.FileName));
                 listAutoAttach.Items.Add(item);
                 if (fwo == selected) {
                     item.Selected = item.Focused = true;
@@ -98,7 +106,7 @@ namespace VhdAttach {
                 var selected = GetExplorerSettings();
                 var changes = selected.ChangesSince(InitialExplorerSettings);
                 var vhds = GetAutoAttachSettings();
-                var changedList = vhds.SequenceEqual(InitialAutoAttach.Select(entry => entry.ToString())) ? null : vhds;
+                var changedList = !groupAutoAttach.Enabled || vhds.SequenceEqual(InitialAutoAttach.Select(entry => entry.ToString())) ? null : vhds;
                 if (!changes.SaveOptions(changedList, PipeClient.ValidateAutoAttachSettings, () => {
                     if (!ApplyExplorerChanges(changes)) { return false; }
                     InitialExplorerSettings = selected;
@@ -131,9 +139,10 @@ namespace VhdAttach {
 
 
         private void SettingsForm_Resize(object sender, EventArgs e) {
-            var available = listAutoAttach.ClientSize.Width - SystemInformation.VerticalScrollBarWidth;
-            columnIdentity.Width = Math.Max(0, available * 2 / 5);
-            columnFileName.Width = Math.Max(0, available - columnIdentity.Width);
+            var available = Math.Max(0, listAutoAttach.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
+            columnIdentity.Width = available / 3;
+            columnLastStartup.Width = available / 3;
+            columnFileName.Width = available - columnIdentity.Width - columnLastStartup.Width;
         }
 
         private void buttonMoveVhdUp_Click(object sender, EventArgs e) {
@@ -179,6 +188,26 @@ namespace VhdAttach {
         private ListViewVhdItem SelectedAutoAttachItem =>
             listAutoAttach.SelectedItems.Count == 1 ? (ListViewVhdItem)listAutoAttach.SelectedItems[0] : null;
 
+        private void EditAutoAttach(object sender, EventArgs e) {
+            if (SelectedAutoAttachItem is not { } item) { return; }
+            using var editor = new AutoMountEditorForm(item);
+            if (editor.ShowDialog(this) == DialogResult.OK) { listAutoAttach_SelectedIndexChanged(null, null); }
+        }
+
+        private void OpenElevatedOptions(object sender, EventArgs e) {
+            // The elevated process must load its own settings. Never forward file paths or consent.
+            if (GetExplorerSettings() != InitialExplorerSettings ||
+                !GetAutoAttachSettings().SequenceEqual(InitialAutoAttach.Select(entry => entry.ToString()))) {
+                Medo.MessageBox.ShowInformation(this, "You have unsaved changes. Save or cancel them first, then reopen Options and choose Run as administrator.");
+                return;
+            }
+            try {
+                if (Ui.RunElevated("/Options", wait: false)) { this.DialogResult = DialogResult.Cancel; }
+            } catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) {
+                Medo.MessageBox.ShowError(this, "Could not open Options as administrator.\n\n" + ex.Message);
+            }
+        }
+
         private void buttonConfirmImage_Click(object sender, EventArgs e) {
             try {
                 SelectedAutoAttachItem?.ConfirmImage(question => Medo.MessageBox.ShowQuestion(this, question,
@@ -192,6 +221,7 @@ namespace VhdAttach {
         private void listAutoAttach_SelectedIndexChanged(object sender, EventArgs e) {
             var item = SelectedAutoAttachItem;
             buttonVhdRemove.Enabled = item != null;
+            buttonEditAutoAttach.Enabled = item != null;
             buttonMoveVhdUp.Enabled = item?.Index > 0;
             buttonMoveVhdDown.Enabled = item?.Index < listAutoAttach.Items.Count - 1;
             buttonVhdReadOnly.Enabled = item != null && !item.IsIso;
@@ -223,6 +253,7 @@ namespace VhdAttach {
                 dialog.Filter = "Virtual disks and images (*.vhd; *.vhdx; *.iso)|*.vhd;*.vhdx;*.iso|All files (*.*)|*.*";
                 if (dialog.ShowDialog(this) == DialogResult.OK) {
                     ListViewVhdItem item = null;
+                    var startupResults = ServiceSettings.GetAutoAttachResults();
                     foreach (var file in dialog.FileNames) {
                         try {
                             var path = PathHelper.ToServicePath(file);
@@ -235,7 +266,9 @@ namespace VhdAttach {
                             }
                             // Removing and re-adding in one edit must not bypass the confirmation prompt.
                             var original = FileWithOptionsCollection.FindEntry(InitialAutoAttach, file);
-                            item = new ListViewVhdItem(original ?? FileWithOptionsCollection.NewEntry(path), isNew: original == null);
+                            item = original == null
+                                ? new ListViewVhdItem(FileWithOptionsCollection.NewEntry(path), isNew: true)
+                                : new ListViewVhdItem(original, lastStartup: ServiceSettings.FindAutoAttachResult(startupResults, original.FileName));
                             listAutoAttach.Items.Add(item);
                         } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
                             Medo.MessageBox.ShowError(this, $"Could not add {file} for auto-mount.\n\n{ex.Message}");

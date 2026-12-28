@@ -7,11 +7,13 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using VhdAttachCommon;
 using VirtualHardDiskImage;
@@ -55,6 +57,7 @@ namespace VhdAttach {
 
             this.Controls.Add(new Ui.Banner(Branding.ProductName, "Attach, maintain and partition VHD, VHDX, VSUX and ISO images") { Font = this.Font });
             this.AddStudioMenu();
+            this.AddToolsMenu();
         }
 
 
@@ -69,7 +72,6 @@ namespace VhdAttach {
         private readonly List<ToolStripItem> StandardMaintenanceItems = new List<ToolStripItem>();
         private bool VsuxMenuMode;
         private bool PendingVhdxLog;
-        private string LastVsuxDisplayState;
 
         private void AddStudioMenu() {
             var size = mnu.ImageScalingSize.Width;
@@ -112,8 +114,8 @@ namespace VhdAttach {
             this.mnuAttach.ToolTipText = pendingLog ? "Review recovery options before attaching read-only (F6)" : "Attach virtual disk (F6)";
         }
 
-        private void OpenVsuxTools(string initialAction = null) {
-            if (!VsuxOperations.IsVsuxPath(this.VhdFileName)) { return; }
+        private async void OpenVsuxTools(string initialAction = null) {
+            if (!await ReadyForCommandAsync() || !this.mnuMaintenance.Enabled || !VsuxOperations.IsVsuxPath(this.VhdFileName)) { return; }
             using (var form = new VsuxToolsForm(this.VhdFileName, initialAction)) {
                 form.ShowDialog(this);
                 if (form.ResultFileName != null) { this.OpenFile(form.ResultFileName); return; }
@@ -144,11 +146,8 @@ namespace VhdAttach {
         /// Windows refuses virtual disk files that are compressed, encrypted or sparse (often inherited from the folder).
         /// Offers to fix the file in place; the content does not change. Returns true if the file was fixed.
         /// </summary>
-        private bool OfferMakePlain(FileInfo file) {
-            if (VsuxOperations.IsVsuxPath(file.FullName) || StrictSafety.Enabled) { return false; }
-            string problem;
-            try { problem = file.Exists ? PlainFile.GetProblem(file.FullName) : null; } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }
-            if (problem == null) { return false; }
+        private bool OfferMakePlain(FileInfo file, string problem) {
+            if (problem == null || VsuxOperations.IsVsuxPath(file.FullName) || StrictSafety.Enabled) { return false; }
             var question = string.Format("Windows cannot use \"{0}\" as a virtual disk because {1}.\n\nThis usually comes from a compressed or encrypted folder. VHD Studio can store the file normally (like 'compact /u'); its content does not change. Large files take a while.\n\nMake it usable now?", file.Name, problem);
             if (Medo.MessageBox.ShowQuestion(this, question, MessageBoxButtons.YesNo) != DialogResult.Yes) { return false; }
             using (var wait = new ServiceWaitForm("Making " + file.Name + " usable", () => PlainFile.MakePlain(file.FullName), "The file could not be made usable. It was not changed in a harmful way; its content is intact.")) {
@@ -159,8 +158,9 @@ namespace VhdAttach {
             return true;
         }
 
-        private void OpenMaintenance(string task) {
-            if (this.VhdFileName == null) { return; }
+        private async void OpenMaintenance(string task) {
+            if (!await ReadyForCommandAsync() || this.VhdFileName == null || !this.mnuMaintenance.Enabled) { return; }
+            if ((this.PendingVhdxLog && task != "Repair") || (task == "Soft protection" && !this.mnuProtectVsux.Enabled)) { return; }
             if (VsuxOperations.IsVsuxPath(this.VhdFileName)) { return; }
             using (var form = new MaintenanceForm(this.VhdFileName, task)) {
                 form.ShowDialog(this);
@@ -176,16 +176,8 @@ namespace VhdAttach {
             this.OpenMaintenance("Soft protection");
         }
 
-        private string GetSelectedAttachedPath() {
-            if (this.VhdFileName == null || this.PendingVhdxLog) { return null; }
-            if (VsuxOperations.IsVsuxPath(this.VhdFileName)) {
-                return VsuxOperations.GetInfo(this.VhdFileName).AttachedPath;
-            }
-            using (var document = new Medo.IO.VirtualDisk(this.VhdFileName)) {
-                document.Open(Medo.IO.VirtualDiskAccessMask.GetInfo | Medo.IO.VirtualDiskAccessMask.Detach);
-                return document.GetAttachedPath();
-            }
-        }
+        private string GetSelectedAttachedPath() =>
+            this.CurrentImage is { Error: null, PendingLog: false } image ? image.Device : null;
 
         private int? GetSelectedDiskNumber() {
             try {
@@ -196,8 +188,17 @@ namespace VhdAttach {
             return null;
         }
 
-        private void OpenDiskManager() {
-            using (var form = new Storage.DiskManagerForm(this.GetSelectedDiskNumber())) {
+        private async void OpenDiskManager() {
+            if (!this.mnuDiskManager.Enabled) { return; }
+            int? target = null;
+            if (this.VhdFileName != null) {
+                // A drive number may have been reassigned since the last menu refresh.
+                this.PollImage();
+                if (!await ReadyForCommandAsync() || !this.mnuDiskManager.Enabled) { return; }
+                target = this.GetSelectedDiskNumber();
+                if (target == null) { return; }
+            }
+            using (var form = new Storage.DiskManagerForm(target, this.VhdFileName)) {
                 form.ShowDialog(this);
             }
             if (this.VhdFileName != null) { UpdateData(this.VhdFileName); }
@@ -337,254 +338,158 @@ namespace VhdAttach {
         }
 
 
-        private void UpdateData(string vhdFileName) {
-            if (VsuxOperations.IsVsuxPath(vhdFileName)) {
-                this.UpdateVsuxData(vhdFileName);
+        private int SelectionVersion;
+        private ImageInspection CurrentImage;
+        internal Task RefreshTask { get; private set; } = Task.CompletedTask;
+        internal Func<string, ImageInspection, ImageInspection> InspectImage { get; set; } = ImageInspection.Read;
+        private int? WaitingVersion;
+
+        // No inspection handle may still be open while an operation requests exclusive
+        // access. Await only the current selection, and abandon the click on a switch.
+        private async Task<bool> ReadyForCommandAsync() {
+            var version = this.SelectionVersion;
+            if (this.WaitingVersion == version) { return false; }
+            this.WaitingVersion = version;
+            try { await this.RefreshTask; }
+            finally { if (this.WaitingVersion == version) { this.WaitingVersion = null; } }
+            return !this.IsDisposed && !this.Disposing && this.Enabled && this.OwnedForms.Length == 0 && this.SelectionVersion == version;
+        }
+
+        private void UpdateData(string path) {
+            // Invalidate delayed results even when the same path was selected again.
+            var version = ++this.SelectionVersion;
+            this.CurrentImage = null;
+            this.mnuDiskManager.Enabled = path == null;
+            this.SetStudioMode(VsuxOperations.IsVsuxPath(path));
+            mnuRefresh.Enabled = mnuAttach.Enabled = mnuDetach.Enabled = mnuAutomount.Enabled = false;
+            this.mnuMaintenance.Enabled = this.mnuProtectVsux.Enabled = false;
+            this.mnuVsuxConvert.Enabled = this.mnuVsuxPortable.Enabled = this.mnuVsuxBackup.Enabled = false;
+            this.UpdateDriveMenu(null, []);
+            this.UpdateAutoMountMenu(null, null);
+            list.Items.Clear();
+            list.Groups.Clear();
+            if (path == null) {
+                this.Text = Medo.Reflection.EntryAssembly.Title;
+                this.RefreshTask = Task.CompletedTask;
                 return;
             }
-            // Windows may reject even a GetInfo open until the journal is replayed.
-            this.SetStudioMode(false, vhdFileName != null && VhdxHeader.NeedsLogReplay(vhdFileName));
-            if (vhdFileName == null) {
-                list.Items.Clear();
-                list.Groups.Clear();
-                mnuRefresh.Enabled = false;
-                mnuAttach.Enabled = false;
-                mnuDetach.Enabled = false;
-                mnuAutomount.Enabled = false;
-                mnuDrive.Enabled = false;
-                this.mnuMaintenance.Enabled = false;
-                this.mnuProtectVsux.Enabled = false;
-                mnuAutomount_DropDownOpening(null, null);
-                mnuDrive_DropDownOpening(null, null);
-                return;
-            }
+            this.Text = GetFileTitle(path) + " - " + Medo.Reflection.EntryAssembly.Title;
+            list.Items.Add(new ListViewItem(new[] { "Status", "Checking image…" }));
+            this.RefreshTask = this.RefreshImageAsync(path, version, null);
+        }
 
-            this.LastVsuxDisplayState = null;
-            mnuDetach.Text = "Detach";
-            mnuDetach.ToolTipText = "Detach virtual disk";
-            this.mnuProtectVsux.Enabled = false;
-
-            try {
-                this.Cursor = Cursors.WaitCursor;
-                mnuRefresh.Enabled = true;
-
-                using (var document = new Medo.IO.VirtualDisk(vhdFileName)) {
-                    var items = new List<ListViewItem>();
-                    var fileInfo = new FileInfo(document.FileName);
-                    items.Add(new ListViewItem(new string[] { "File path", fileInfo.Directory.FullName }) { Group = GroupFileSystem });
-                    items.Add(new ListViewItem(new string[] { "File name", fileInfo.Name }) { Group = GroupFileSystem });
-
-                    try {
-                        var fi = new FileInfo(document.FileName);
-                        items.Add(new ListViewItem(new string[] { "File size", string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(fi.Length, "B", "0"), fi.Length) }) { Group = GroupFileSystem });
-                    } catch { }
-
-                    try {
-                        var di = new DriveInfo(new FileInfo(document.FileName).Directory.Root.FullName);
-                        items.Add(new ListViewItem(new string[] { "Free space on " + di.Name, string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(di.AvailableFreeSpace, "B", "0"), di.AvailableFreeSpace) }) { Group = GroupFileSystem });
-                    } catch { }
-
-
-                    mnuAttach.Enabled = false;
-                    mnuDetach.Enabled = false;
-                    mnuAutomount.Enabled = false;
-                    mnuDrive.Enabled = false;
-                    this.mnuMaintenance.Enabled = false;
-
-                    if (this.PendingVhdxLog) {
-                        // Snapshot repair is limited to ordinary .vhdx files. AVHDX uses Maintenance.
-                        mnuAttach.Enabled = fileInfo.Extension.Equals(".vhdx", StringComparison.OrdinalIgnoreCase);
-                        this.mnuMaintenance.Enabled = true;
-                        mnuAutomount_DropDownOpening(null, null);
-                        this.UpdateDriveMenu(null, Array.Empty<Volume>());
-                        items.Insert(0, new ListViewItem(new[] { "Warning", "Pending VHDX log. The disk was not opened." }) { Group = GroupFileSystem, ForeColor = Ui.Danger });
-                        if (mnuAttach.Enabled) {
-                            items.Add(new ListViewItem(new[] { "Attach", StrictSafety.Enabled
-                                ? "Strict data safety requires Replay log in Maintenance with a verified full backup."
-                                : "Review repair with a verified metadata backup, then attach read-only." }) { Group = GroupDetails });
-                        }
-                        items.Add(new ListViewItem(new[] { "Maintenance", "Choose Repair → Replay log for the full backup option." }) { Group = GroupDetails });
-                        items.Add(new ListViewItem(new[] { "Auto-mount", "Startup skips this image while its log is pending." }) { Group = GroupDetails });
-                        this.ShowImageDetails(vhdFileName, items);
-                        return;
-                    }
-
-                    try {
-                        document.Open(Medo.IO.VirtualDiskAccessMask.GetInfo | Medo.IO.VirtualDiskAccessMask.Detach); //Workaround: The VirtualDiskAccessMask parameter must include the VIRTUAL_DISK_ACCESS_DETACH (0x00040000) flag.
-
-                        string attachedDevice = null;
-                        string[] attachedPaths = null;
-                        try {
-                            attachedDevice = document.GetAttachedPath();
-                            attachedPaths = PathFromDevice.GetPath(attachedDevice);
-                        } catch { }
-                        if (attachedDevice != null) {
-                            items.Add(new ListViewItem(new string[] { "Attached device", attachedDevice }) { Group = GroupFileSystem });
-                        }
-                        if (attachedPaths != null) {
-                            for (int i = 0; i < attachedPaths.Length; i++) {
-                                items.Add(new ListViewItem(new string[] { ((i == 0) ? "Attached path" : ""), attachedPaths[i] }) { Group = GroupFileSystem });
-                            }
-                        }
-
-                        try {
-                            long virtualSize;
-                            long physicalSize;
-                            int blockSize;
-                            int sectorSize;
-                            document.GetSize(out virtualSize, out physicalSize, out blockSize, out sectorSize);
-                            items.Add(new ListViewItem(new string[] { "Virtual size", string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(virtualSize, "B", "0"), virtualSize) }) { Group = GroupDetails });
-                            if (fileInfo.Length != physicalSize) {
-                                items.Add(new ListViewItem(new string[] { "Physical size", string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(physicalSize, "B", "0"), physicalSize) }) { Group = GroupDetails });
-                            }
-                            if (blockSize != 0) {
-                                items.Add(new ListViewItem(new string[] { "Block size", string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(((long)blockSize), "B", "0"), blockSize) }) { Group = GroupDetails });
-                            }
-                            items.Add(new ListViewItem(new string[] { "Sector size", string.Format(CultureInfo.CurrentCulture, "{0} ({1} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(((long)sectorSize), "B", "0"), sectorSize) }) { Group = GroupDetails });
-                        } catch { }
-
-                        try {
-                            items.Add(new ListViewItem(new string[] { "Identifier", document.GetIdentifier().ToString() }) { Group = GroupDetails });
-                        } catch { }
-
-                        try {
-                            int deviceId;
-                            Guid vendorId;
-                            document.GetVirtualStorageType(out deviceId, out vendorId);
-                            string deviceText = string.Format(CultureInfo.InvariantCulture, "Unknown ({0})", deviceId);
-                            switch (deviceId) {
-                                case 1: deviceText = "ISO"; break;
-                                case 2: deviceText = "VHD"; break;
-                                case 3: deviceText = "VHDX"; break;
-                            }
-                            string vendorText = string.Format(CultureInfo.InvariantCulture, "Unknown ({0})", vendorId);
-                            if (vendorId.Equals(new Guid("EC984AEC-A0F9-47e9-901F-71415A66345B"))) { vendorText = "Microsoft"; }
-                            items.Add(new ListViewItem(new string[] { "Device ID", deviceText }) { Group = GroupDetails });
-                            items.Add(new ListViewItem(new string[] { "Vendor ID", vendorText }) { Group = GroupDetails });
-                        } catch { }
-
-                        try {
-                            var details = VirtualDiskImage.GetDetails(vhdFileName);
-                            if (details.Kind != VirtualDiskKind.Unknown) {
-                                items.Add(new ListViewItem(new string[] { "Disk type", details.Kind.ToString() }) { Group = GroupDetails });
-                            }
-                            if (details.FragmentationPercentage.HasValue) {
-                                items.Add(new ListViewItem(new string[] { "Fragmentation", details.FragmentationPercentage.Value.ToString(CultureInfo.CurrentCulture) + " %" }) { Group = GroupDetails });
-                            }
-                            if (details.SmallestSafeVirtualSize.HasValue) {
-                                items.Add(new ListViewItem(new string[] { "Smallest safe size", Ui.FormatSize(details.SmallestSafeVirtualSize.Value) }) { Group = GroupDetails });
-                            }
-                            if (details.PhysicalSectorSize.HasValue) {
-                                items.Add(new ListViewItem(new string[] { "Physical sector size", details.PhysicalSectorSize.Value.ToString(CultureInfo.CurrentCulture) + " bytes" }) { Group = GroupDetails });
-                            }
-                            for (int i = 0; i < details.ParentLocations.Count; i++) {
-                                items.Add(new ListViewItem(new string[] { (i == 0) ? "Parent" : "", details.ParentLocations[i] }) { Group = GroupDetails, ForeColor = (details.ParentResolved == false) ? Ui.Danger : SystemColors.WindowText });
-                            }
-                            if (details.ParentResolved == false) {
-                                items.Add(new ListViewItem(new string[] { "", "Parent not found - use Maintenance → Repair → Fix parent path" }) { Group = GroupDetails, ForeColor = Ui.Danger });
-                            }
-                        } catch { }
-
-                        try {
-                            items.Add(new ListViewItem(new string[] { "Provider subtype", string.Format(CultureInfo.CurrentCulture, "{0} (0x{0:x8})", document.GetProviderSubtype()) }) { Group = GroupDetails });
-                        } catch { }
-
-
-                        if (document.DiskType == Medo.IO.VirtualDiskType.Vhd) {
-                            try {
-                                var footerCopyBytes = new byte[512];
-                                var headerBytes = new byte[1024];
-                                var footerBytes = new byte[512];
-                                using (var vhdFile = new FileStream(vhdFileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
-                                    vhdFile.ReadExactly(footerCopyBytes, 0, 512);
-                                    vhdFile.ReadExactly(headerBytes, 0, 1024);
-                                    vhdFile.Position = vhdFile.Length - 512;
-                                    vhdFile.ReadExactly(footerBytes, 0, 512);
-                                }
-
-                                var footer = new HardDiskFooter(footerBytes);
-
-                                if (footer.Cookie != "conectix") {
-                                    items.Add(new ListViewItem(new string[] { "Cookie", footer.Cookie }) { Group = GroupInternals });
-                                }
-
-                                items.Add(new ListViewItem(new string[] { "Creation time stamp", string.Format(CultureInfo.CurrentCulture, "{0}", footer.TimeStamp.ToLocalTime()) }) { Group = GroupInternals });
-
-                                var creatorApplicationText = string.Format(CultureInfo.InvariantCulture, "Unknown (0x{0:x4})", (int)footer.CreatorApplication);
-                                switch (footer.CreatorApplication) {
-                                    case VhdCreatorApplication.JosipMedvedVhdAttach: creatorApplicationText = "VHD Attach / VHD Studio"; break;
-                                    case VhdCreatorApplication.MicrosoftSysinternalsDisk2Vhd: creatorApplicationText = "Microsoft Sysinternals Disk2vhd"; break;
-                                    case VhdCreatorApplication.MicrosoftVirtualPC: creatorApplicationText = "Microsoft Virtual PC"; break;
-                                    case VhdCreatorApplication.MicrosoftVirtualServer: creatorApplicationText = "Microsoft Virtual Server"; break;
-                                    case VhdCreatorApplication.MicrosoftWindows: creatorApplicationText = "Microsoft Windows"; break;
-                                    case VhdCreatorApplication.OracleVirtualBox: creatorApplicationText = "Oracle VirtualBox"; break;
-                                }
-                                items.Add(new ListViewItem(new string[] { "Creator application", string.Format(CultureInfo.InvariantCulture, "{0} {1}.{2}", creatorApplicationText, footer.CreatorVersion.Major, footer.CreatorVersion.Minor) }) { Group = GroupInternals });
-
-                                var creatorHostOsText = string.Format(CultureInfo.InvariantCulture, "Unknown (0x{0:x4})", (int)footer.CreatorHostOs);
-                                switch (footer.CreatorHostOs) {
-                                    case VhdCreatorHostOs.Windows: creatorHostOsText = "Windows"; break;
-                                    case VhdCreatorHostOs.Macintosh: creatorHostOsText = "Macintosh"; break;
-                                }
-                                items.Add(new ListViewItem(new string[] { "Creator host OS", creatorHostOsText }) { Group = GroupInternals });
-
-                                items.Add(new ListViewItem(new string[] { "Disk geometry", string.Format(CultureInfo.CurrentCulture, "{0}, {1}, {2}", CylinderSuffix.GetText(footer.DiskGeometryCylinders), HeadSuffix.GetText(footer.DiskGeometryHeads), SectorSuffix.GetText(footer.DiskGeometrySectors)) }) { Group = GroupInternals });
-
-                                var diskTypeText = string.Format(CultureInfo.CurrentCulture, "Unknown ({0}: 0x{0:x4})", (int)footer.DiskType);
-                                switch ((int)footer.DiskType) {
-                                    case 0: diskTypeText = "None"; break;
-                                    case 1: diskTypeText = "Reserved (deprecated: 0x0001)"; break;
-                                    case 2: diskTypeText = "Fixed hard disk"; break;
-                                    case 3: diskTypeText = "Dynamic hard disk"; break;
-                                    case 4: diskTypeText = "Differencing hard disk"; break;
-                                    case 5: diskTypeText = "Reserved (deprecated: 0x0005)"; break;
-                                    case 6: diskTypeText = "Reserved (deprecated: 0x0006)"; break;
-                                }
-                                items.Add(new ListViewItem(new string[] { "Disk type", diskTypeText }) { Group = GroupInternals });
-
-                                if ((footer.DiskType == VhdDiskType.DynamicHardDisk) || (footer.DiskType == VhdDiskType.DifferencingHardDisk)) {
-
-                                    var header = new DynamicDiskHeader(headerBytes);
-
-                                    if (header.Cookie != "cxsparse") {
-                                        items.Add(new ListViewItem(new string[] { "Cookie", header.Cookie }) { Group = GroupInternalsDynamic });
-                                    }
-
-                                    if (header.DataOffset != ulong.MaxValue) {
-                                        items.Add(new ListViewItem(new string[] { "Data offset", header.DataOffset.ToString("#,##0") }) { Group = GroupInternalsDynamic });
-                                    }
-
-                                    items.Add(new ListViewItem(new string[] { "Max table entries", header.MaxTableEntries.ToString("#,##0") }) { Group = GroupInternalsDynamic });
-
-                                    items.Add(new ListViewItem(new string[] { "Block size", string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(header.BlockSize, "B", "0"), header.BlockSize) }) { Group = GroupInternalsDynamic });
-
-                                }
-
-                            } catch { }
-                        }
-
-                        mnuAttach.Enabled = string.IsNullOrEmpty(attachedDevice);
-                        mnuDetach.Enabled = !mnuAttach.Enabled;
-                        mnuAutomount.Enabled = true;
-                        mnuDrive.Enabled = true;
-                        this.mnuMaintenance.Enabled = (document.DiskType != Medo.IO.VirtualDiskType.Iso);
-                        this.mnuProtectVsux.Enabled = mnuAttach.Enabled && string.Equals(fileInfo.Extension, ".vhdx", StringComparison.OrdinalIgnoreCase);
-                        RefreshAutoMountMenu(ServiceSettings.AutoAttachVhdList, document);
-                        mnuDrive_DropDownOpening(null, null);
-
-                    } catch (InvalidDataException ex) {
-                        Medo.MessageBox.ShowError(this, "Cannot open virtual disk drive.\n\n" + ex.Message);
-                    }
-
-
-                    this.ShowImageDetails(vhdFileName, items);
-                }
-            } finally {
-                this.Cursor = Cursors.Default;
+        private async Task RefreshImageAsync(string path, int version, ImageInspection previous) {
+            var inspect = this.InspectImage;
+            ImageInspection image;
+            try { image = await Task.Run(() => inspect(path, previous)); }
+            catch (Exception error) { image = new ImageInspection(path) { Error = error }; }
+            if (this.IsDisposed || this.Disposing || version != this.SelectionVersion || path != this.VhdFileName) { return; }
+            if (previous != null && (!this.Enabled || this.OwnedForms.Length != 0)) { return; }
+            this.CurrentImage = image;
+            this.mnuDiskManager.Enabled = !image.IsIso && this.GetSelectedDiskNumber() != null;
+            this.SetStudioMode(image.IsVsux, image.PendingLog);
+            mnuRefresh.Enabled = true;
+            var known = image.Error == null;
+            var info = image.Vsux;
+            var hasPassword = info?.HasEmbeddedPassword == true || image.Companion;
+            mnuDetach.Text = image.IsVsux ? "Detach && lock" : "Detach";
+            mnuDetach.ToolTipText = image.IsVsux ? "Safely detach, then lock the VSUX drive" : "Detach virtual disk";
+            mnuAttach.Enabled = known && (image.PendingLog
+                ? image.IsVsux || path.EndsWith(".vhdx", StringComparison.OrdinalIgnoreCase)
+                : image.Device == null && (!image.IsVsux || hasPassword));
+            mnuDetach.Enabled = known && !image.PendingLog && (image.IsVsux
+                ? info?.IsLocked == false && hasPassword : image.Device != null);
+            this.mnuMaintenance.Enabled = known && !image.IsIso;
+            this.mnuProtectVsux.Enabled = mnuAttach.Enabled && !image.PendingLog && path.EndsWith(".vhdx", StringComparison.OrdinalIgnoreCase);
+            this.mnuVsuxConvert.Enabled = info?.IsAttached == false && hasPassword && known;
+            this.mnuVsuxPortable.Enabled = this.mnuVsuxConvert.Enabled && !info.HasEmbeddedPassword;
+            this.mnuVsuxBackup.Enabled = info?.IsAttached == false && known;
+            if (!mnuAutomount.DropDownButtonPressed || !known) { this.UpdateAutoMountMenu(image.Startup, image.StartupProblem); }
+            if (!image.SameDisplay(previous)) {
+                if (mnuDrive.DropDownButtonPressed) { mnuDrive.HideDropDown(); }
+                this.UpdateDriveMenu(known ? image.Device : null, image.Volumes);
+                this.ShowImageDetails(image);
+                this.EnsureToolbarFits();
             }
         }
 
-        private void ShowImageDetails(string vhdFileName, List<ListViewItem> items) {
+        private void ShowImageDetails(ImageInspection image) {
+            var items = new List<ListViewItem>();
+            void Add(string name, string value, ListViewGroup group, bool warning = false) {
+                items.Add(new ListViewItem(new[] { name, value }) { Group = group, ForeColor = warning ? Ui.Danger : SystemColors.WindowText });
+            }
+            var file = new FileInfo(image.FileName);
+            Add("File path", file.DirectoryName, GroupFileSystem);
+            Add("File name", file.Name, GroupFileSystem);
+            if (image.FileSize is long size) { Add("File size", FormatBytes(size), GroupFileSystem); }
+            if (image.AvailableSpace is long available) { Add("Free space on " + file.Directory.Root.Name, FormatBytes(available), GroupFileSystem); }
+            if (image.IsVsux) {
+                Add("Format", "VSUX (VHDX mount lock)", GroupDetails);
+                Add("Data encryption", "None — disk data is unencrypted", GroupDetails);
+            }
+            if (image.Error != null) {
+                Add("Status", "Attachment unknown — " + image.Error.Message, GroupDetails, true);
+                Add("Next step", "Check the image and its connection, then refresh (F5).", GroupDetails);
+                if (image.IsVsux && image.Error is not VsuxImageInUseException) {
+                    Add("Recovery", "Use VsuRecover.exe for a damaged signature or missing password metadata.", GroupDetails);
+                }
+            } else if (image.PendingLog) {
+                Add("Status", "Pending VHDX log", GroupDetails, true);
+                if (mnuAttach.Enabled) {
+                    Add("Recovery", image.FileName.StartsWith(@"\\", StringComparison.Ordinal)
+                        ? "Copy recovery requires a local image."
+                        : StrictSafety.Enabled ? "Use Attach to review recovery to a verified VHDX copy."
+                        : "Use Attach to review recovery to a verified copy or repair with a metadata backup.", GroupDetails);
+                }
+                if (!image.IsVsux) {
+                    Add("Maintenance", "Choose Repair → Replay log for the full backup option.", GroupDetails);
+                    Add("Auto-mount", "Startup skips this image while its log is pending.", GroupDetails);
+                }
+            } else {
+                if (image.Device != null) {
+                    Add("Attached device", image.Device, GroupFileSystem);
+                    var letters = image.Volumes.Where(v => v.Letter != null).Select(v => v.Letter).ToArray();
+                    if (image.VolumesUnavailable || image.IsVsux || letters.Length == 0) {
+                        var access = image.VolumesUnavailable || image.Volumes.Length == 0
+                            ? "Windows did not report any volumes"
+                            : letters.Length > 0 ? string.Join(", ", letters) : "No drive letter reported";
+                        if (letters.Length == 0 && this.mnuDiskManager.Enabled) { access += " — check in Disk Manager"; }
+                        Add("Drive access", access, GroupFileSystem);
+                    } else {
+                        for (int i = 0; i < letters.Length; i++) { Add(i == 0 ? "Attached path" : "", letters[i], GroupFileSystem); }
+                    }
+                }
+                if (image.Vsux is { } info) {
+                    Add("Status", info.IsLocked ? "Locked" : info.IsAttached ? "Attached (unlocked)" : "Unlocked and detached", GroupDetails);
+                    Add("File size", Ui.FormatSize(info.Length), GroupFileSystem);
+                    Add("Identifier", info.DiskId.ToString(), GroupDetails);
+                    Add("Password information", info.HasEmbeddedPassword ? "Stored inside this file" : image.Companion ? "Earlier format — use Soft protection → Make self-contained" : "Original recovery file missing — use standalone recovery", GroupDetails);
+                    if (!info.IsLocked) { Add("Lock", "Use Detach & lock to restore the mount lock", GroupDetails); }
+                } else {
+                    Add("Status", image.Device == null ? "Detached" : "Attached", GroupDetails);
+                    if (image.Details is { } details) {
+                        if (details.VirtualSize is long virtualSize) { Add("Virtual size", FormatBytes(virtualSize), GroupDetails); }
+                        if (details.PhysicalSize is long physical && physical != image.FileSize) { Add("Physical size", FormatBytes(physical), GroupDetails); }
+                        if (details.BlockSize is > 0) { Add("Block size", FormatBytes(details.BlockSize.Value), GroupDetails); }
+                        if (details.LogicalSectorSize is int sector) { Add("Sector size", FormatBytes(sector), GroupDetails); }
+                        if (details.Identifier is Guid identifier) { Add("Identifier", identifier.ToString(), GroupDetails); }
+                        if (details.Kind != VirtualDiskKind.Unknown) { Add("Disk type", details.Kind.ToString(), GroupDetails); }
+                        if (details.FragmentationPercentage is int fragmentation) { Add("Fragmentation", fragmentation + " %", GroupDetails); }
+                        if (details.SmallestSafeVirtualSize is long minimum) { Add("Smallest safe size", Ui.FormatSize(minimum), GroupDetails); }
+                        if (details.PhysicalSectorSize is int physicalSector) { Add("Physical sector size", physicalSector + " bytes", GroupDetails); }
+                        for (int i = 0; i < details.ParentLocations.Count; i++) {
+                            Add(i == 0 ? "Parent" : "", details.ParentLocations[i], GroupDetails, details.ParentResolved == false);
+                        }
+                        if (details.ParentResolved == false) { Add("", "Parent not found - use Maintenance → Repair → Fix parent path", GroupDetails, true); }
+                    }
+                    if (image.DeviceId is int id) {
+                        Add("Device ID", id switch { 1 => "ISO", 2 => "VHD", 3 => "VHDX", _ => $"Unknown ({id})" }, GroupDetails);
+                        Add("Vendor ID", image.Vendor == new Guid("EC984AEC-A0F9-47e9-901F-71415A66345B") ? "Microsoft" : $"Unknown ({image.Vendor})", GroupDetails);
+                    }
+                    if (image.Subtype is int subtype) { Add("Provider subtype", $"{subtype} (0x{subtype:x8})", GroupDetails); }
+                    if (image.Footer != null) { AddVhdInternals(image.Footer, image.Header, items); }
+                }
+            }
             list.BeginUpdate();
             list.Items.Clear();
             list.Groups.Clear();
@@ -594,96 +499,64 @@ namespace VhdAttach {
             list.Groups.Add(GroupInternalsDynamic);
             list.Items.AddRange(items.ToArray());
             list.EndUpdate();
-            this.Text = GetFileTitle(vhdFileName) + " - " + Medo.Reflection.EntryAssembly.Title;
         }
 
-        private void UpdateVsuxData(string path, bool forceRefresh = true) {
-            mnuRefresh.Enabled = true;
-            mnuAttach.Enabled = false;
-            mnuDetach.Enabled = false;
-            mnuDetach.Text = "Detach && lock";
-            mnuDetach.ToolTipText = "Safely detach, then lock the VSUX drive";
-            mnuAutomount.Enabled = false;
-            mnuAutomount.Tag = null;
-            mnuAutomount.Text = "Auto-mount";
-            this.mnuMaintenance.Enabled = true;
-            this.mnuProtectVsux.Enabled = false;
-            this.mnuVsuxConvert.Enabled = this.mnuVsuxPortable.Enabled = this.mnuVsuxBackup.Enabled = false;
-            var file = new FileInfo(path);
-            var items = new List<ListViewItem> {
-                new ListViewItem(new[] { "File path", file.DirectoryName }) { Group = GroupFileSystem },
-                new ListViewItem(new[] { "File name", file.Name }) { Group = GroupFileSystem },
-                new ListViewItem(new[] { "Format", "VSUX (VHDX mount lock)" }) { Group = GroupDetails },
-                new ListViewItem(new[] { "Data encryption", "None — disk data is unencrypted" }) { Group = GroupDetails },
-            };
-            var companionPresent = File.Exists(path + ".json");
-            bool pendingLog = false;
-            string state;
-            try {
-                var info = LogRecoveryPrompt.InspectVsux(path);
-                state = info.IsLocked ? "Locked" : info.IsAttached ? "Attached (unlocked)" : "Unlocked and detached";
-                items.Add(new ListViewItem(new[] { "Status", state }) { Group = GroupDetails });
-                items.Add(new ListViewItem(new[] { "File size", Ui.FormatSize(info.Length) }) { Group = GroupFileSystem });
-                items.Add(new ListViewItem(new[] { "Identifier", info.DiskId.ToString() }) { Group = GroupDetails });
-                var volumes = new List<Volume>();
-                if (info.IsAttached) {
-                    items.Add(new ListViewItem(new[] { "Attached device", info.AttachedPath }) { Group = GroupFileSystem });
-                    var volumesReadable = true;
-                    try { volumes.AddRange(Volume.GetVolumesOnPhysicalDrive(info.AttachedPath)); } catch (Exception) { volumesReadable = false; }
-                    var letters = new List<string>();
-                    foreach (var volume in volumes) {
-                        if (volume.DriveLetter3 != null) { letters.Add(volume.DriveLetter3); }
-                    }
-                    var access = !volumesReadable ? "Unknown — open Drive → Disk Manager to check"
-                        : letters.Count > 0 ? string.Join(", ", letters)
-                        : volumes.Count > 0 ? "No drive letter — use Drive → Disk Manager to assign one"
-                        : "No volume — use Drive → Disk Manager to create a partition";
-                    items.Add(new ListViewItem(new[] { "Drive access", access }) { Group = GroupFileSystem });
-                    state += "|" + access;
+        private static string FormatBytes(long bytes) => string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)",
+            BinaryPrefixExtensions.ToBinaryPrefixString(bytes, "B", "0"), bytes);
+
+        private static void AddVhdInternals(HardDiskFooter footer, DynamicDiskHeader header, List<ListViewItem> items) {
+            if (footer.Cookie != "conectix") {
+                items.Add(new ListViewItem(new string[] { "Cookie", footer.Cookie }) { Group = GroupInternals });
+            }
+
+            items.Add(new ListViewItem(new string[] { "Creation time stamp", string.Format(CultureInfo.CurrentCulture, "{0}", footer.TimeStamp.ToLocalTime()) }) { Group = GroupInternals });
+
+            var creatorApplicationText = string.Format(CultureInfo.InvariantCulture, "Unknown (0x{0:x4})", (int)footer.CreatorApplication);
+            switch (footer.CreatorApplication) {
+                case VhdCreatorApplication.JosipMedvedVhdAttach: creatorApplicationText = "VHD Attach / VHD Studio"; break;
+                case VhdCreatorApplication.MicrosoftSysinternalsDisk2Vhd: creatorApplicationText = "Microsoft Sysinternals Disk2vhd"; break;
+                case VhdCreatorApplication.MicrosoftVirtualPC: creatorApplicationText = "Microsoft Virtual PC"; break;
+                case VhdCreatorApplication.MicrosoftVirtualServer: creatorApplicationText = "Microsoft Virtual Server"; break;
+                case VhdCreatorApplication.MicrosoftWindows: creatorApplicationText = "Microsoft Windows"; break;
+                case VhdCreatorApplication.OracleVirtualBox: creatorApplicationText = "Oracle VirtualBox"; break;
+            }
+            items.Add(new ListViewItem(new string[] { "Creator application", string.Format(CultureInfo.InvariantCulture, "{0} {1}.{2}", creatorApplicationText, footer.CreatorVersion.Major, footer.CreatorVersion.Minor) }) { Group = GroupInternals });
+
+            var creatorHostOsText = string.Format(CultureInfo.InvariantCulture, "Unknown (0x{0:x4})", (int)footer.CreatorHostOs);
+            switch (footer.CreatorHostOs) {
+                case VhdCreatorHostOs.Windows: creatorHostOsText = "Windows"; break;
+                case VhdCreatorHostOs.Macintosh: creatorHostOsText = "Macintosh"; break;
+            }
+            items.Add(new ListViewItem(new string[] { "Creator host OS", creatorHostOsText }) { Group = GroupInternals });
+
+            items.Add(new ListViewItem(new string[] { "Disk geometry", string.Format(CultureInfo.CurrentCulture, "{0}, {1}, {2}", CylinderSuffix.GetText(footer.DiskGeometryCylinders), HeadSuffix.GetText(footer.DiskGeometryHeads), SectorSuffix.GetText(footer.DiskGeometrySectors)) }) { Group = GroupInternals });
+
+            var diskTypeText = string.Format(CultureInfo.CurrentCulture, "Unknown ({0}: 0x{0:x4})", (int)footer.DiskType);
+            switch ((int)footer.DiskType) {
+                case 0: diskTypeText = "None"; break;
+                case 1: diskTypeText = "Reserved (deprecated: 0x0001)"; break;
+                case 2: diskTypeText = "Fixed hard disk"; break;
+                case 3: diskTypeText = "Dynamic hard disk"; break;
+                case 4: diskTypeText = "Differencing hard disk"; break;
+                case 5: diskTypeText = "Reserved (deprecated: 0x0005)"; break;
+                case 6: diskTypeText = "Reserved (deprecated: 0x0006)"; break;
+            }
+            items.Add(new ListViewItem(new string[] { "Disk type", diskTypeText }) { Group = GroupInternals });
+
+            if (header != null) {
+                if (header.Cookie != "cxsparse") {
+                    items.Add(new ListViewItem(new string[] { "Cookie", header.Cookie }) { Group = GroupInternalsDynamic });
                 }
-                if (!mnuDrive.DropDownButtonPressed || !info.IsAttached) { this.UpdateDriveMenu(info.AttachedPath, volumes); }
-                var hasPassword = info.HasEmbeddedPassword || companionPresent;
-                mnuAttach.Enabled = !info.IsAttached && hasPassword;
-                mnuDetach.Enabled = !info.IsLocked && hasPassword;
-                this.mnuVsuxConvert.Enabled = !info.IsAttached && hasPassword;
-                this.mnuVsuxPortable.Enabled = !info.IsAttached && !info.HasEmbeddedPassword && companionPresent;
-                this.mnuVsuxBackup.Enabled = !info.IsAttached;
-                items.Add(new ListViewItem(new[] { "Password information", info.HasEmbeddedPassword ? "Stored inside this file" : companionPresent ? "Earlier format — use Soft protection → Make self-contained" : "Original recovery file missing — use standalone recovery" }) { Group = GroupDetails });
-                if (!info.IsLocked) { items.Add(new ListViewItem(new[] { "Lock", "Use Detach & lock to restore the mount lock" }) { Group = GroupDetails }); }
-                state += "|" + info.AttachedPath + "|" + info.HasEmbeddedPassword;
-            } catch (PendingVhdxLogException) {
-                this.UpdateDriveMenu(null, Array.Empty<Volume>());
-                pendingLog = true;
-                state = "Pending VHDX log";
-                mnuAttach.Enabled = true; // Full-copy recovery also works without a password record.
-                items.Add(new ListViewItem(new[] { "Status", state }) { Group = GroupDetails, ForeColor = Ui.Danger });
-                items.Add(new ListViewItem(new[] { "Recovery", StrictSafety.Enabled
-                    ? "Click Attach to recover a separate, verified VHDX copy."
-                    : "Click Attach for repair with a metadata backup or recovery to a verified full copy." }) { Group = GroupDetails });
-            } catch (VsuxImageInUseException busy) {
-                this.UpdateDriveMenu(null, Array.Empty<Volume>());
-                state = busy.Message;
-                items.Add(new ListViewItem(new[] { "Status", state }) { Group = GroupDetails, ForeColor = Ui.Danger });
-            } catch (Exception ex) {
-                this.UpdateDriveMenu(null, Array.Empty<Volume>());
-                state = ex.Message;
-                items.Add(new ListViewItem(new[] { "Status", "Unknown — " + ex.Message }) { Group = GroupDetails });
-                items.Add(new ListViewItem(new[] { "Recovery", "Use VsuRecover.exe for a damaged signature or missing password metadata" }) { Group = GroupDetails });
+
+                if (header.DataOffset != ulong.MaxValue) {
+                    items.Add(new ListViewItem(new string[] { "Data offset", header.DataOffset.ToString("#,##0") }) { Group = GroupInternalsDynamic });
+                }
+
+                items.Add(new ListViewItem(new string[] { "Max table entries", header.MaxTableEntries.ToString("#,##0") }) { Group = GroupInternalsDynamic });
+
+                items.Add(new ListViewItem(new string[] { "Block size", string.Format(CultureInfo.CurrentCulture, "{0} ({1:#,##0} bytes)", BinaryPrefixExtensions.ToBinaryPrefixString(header.BlockSize, "B", "0"), header.BlockSize) }) { Group = GroupInternalsDynamic });
+
             }
-            this.SetStudioMode(true, pendingLog);
-            var displayState = path + "|" + state + "|" + companionPresent;
-            if (forceRefresh || this.LastVsuxDisplayState != displayState) {
-                list.BeginUpdate();
-                list.Items.Clear();
-                list.Groups.Clear();
-                list.Groups.Add(GroupFileSystem);
-                list.Groups.Add(GroupDetails);
-                list.Items.AddRange(items.ToArray());
-                list.EndUpdate();
-                this.LastVsuxDisplayState = displayState;
-                this.EnsureToolbarFits();
-            }
-            this.Text = GetFileTitle(path) + " - " + Medo.Reflection.EntryAssembly.Title;
         }
 
         private void UpdateRecent() {
@@ -696,7 +569,7 @@ namespace VhdAttach {
                 mnuOpen.DropDownItems.Add(item2);
                 paths.Add(iRecentFile.FileName.ToUpperInvariant());
             }
-            foreach (var fwo in ServiceSettings.AutoAttachVhdList) {
+            foreach (var fwo in ServiceSettings.ReadAutoAttachSettings().Entries) {
                 Medo.Configuration.RecentFile iRecentFile;
                 iRecentFile = Medo.Configuration.RecentFile.GetRecentFile(fwo.FileName);
                 if (iRecentFile != null) {
@@ -731,10 +604,10 @@ namespace VhdAttach {
                             : "The new VSUX drive is locked and blank. Click Attach and enter its password, then use Disk Manager to initialize and format the new disk.\n\nPassword information is stored inside this file.");
                         return;
                     }
+                    // The modal dialog pumps earlier OpenFile continuations. Invalidate those
+                    // before showing it, and wait until attach finishes before reading this file.
+                    this.BeginOpen(fileName);
                     try {
-                        var newDocument = new Medo.IO.VirtualDisk(fileName);
-                        UpdateData(newDocument.FileName);
-                        this.VhdFileName = newDocument.FileName;
                         Recent.Push(fileName);
                         UpdateRecent();
                         using (var form = new AttachForm(new FileInfo(fileName), false, false)) {
@@ -744,6 +617,9 @@ namespace VhdAttach {
                     } catch (Exception ex) {
                         var exFile = new FileInfo(fileName);
                         Medo.MessageBox.ShowError(this, string.Format("Cannot open \"{0}\".\n\n{1}", exFile.Name, ex.Message));
+                    } finally {
+                        this.VhdFileName = fileName;
+                        UpdateData(fileName);
                     }
                 }
             }
@@ -768,11 +644,24 @@ namespace VhdAttach {
             }
         }
 
-        private void OpenFile(string fileName, bool removeRecent = false) {
+        private void BeginOpen(string path) {
+            this.VhdFileName = null;
+            UpdateData(null);
+            this.mnuDiskManager.Enabled = false;
+            list.Items.Add(new ListViewItem(new[] { "Opening", path }));
+        }
+
+        private async void OpenFile(string fileName, bool removeRecent = false) {
             var file = new FileInfo(fileName);
+            var previous = this.VhdFileName;
+            this.BeginOpen(file.FullName);
+            var version = this.SelectionVersion;
             try {
-                if (!file.Exists) { throw new IOException("File not found."); }
-                var isIntegrityStream = !StrictSafety.Enabled && !VsuxOperations.IsVsuxPath(file.FullName) && ReFS.HasIntegrityStream(file) && !VhdxHeader.NeedsLogReplay(file.FullName);
+                var isIntegrityStream = await Task.Run(() => {
+                    if (!file.Exists) { throw new IOException("File not found."); }
+                    return !StrictSafety.Enabled && !VsuxOperations.IsVsuxPath(file.FullName) && ReFS.HasIntegrityStream(file) && !VhdxHeader.NeedsLogReplay(file.FullName);
+                });
+                if (this.IsDisposed || this.Disposing || version != this.SelectionVersion) { return; }
                 if (isIntegrityStream && Medo.MessageBox.ShowWarning(this, string.Format("Integrity stream is enabled for \"{0}\".\n\nVirtual disk does not support ReFS integrity streams.\n\nDo you wish to remove integrity stream?", file.Name), MessageBoxButtons.YesNo) == DialogResult.Yes) {
                     using (var frm = new RemoveIntegrityStreamForm(file)) {
                         frm.ShowDialog(this);
@@ -780,10 +669,19 @@ namespace VhdAttach {
                 }
 
 
-                this.SelectImage(file);
-                UpdateRecent();
+                var selection = this.SelectImage(file);
+                version = this.SelectionVersion;
+                await selection;
             } catch (Exception ex) {
-                if (this.OfferMakePlain(file)) { this.OpenFile(fileName, removeRecent); return; }
+                if (this.IsDisposed || this.Disposing || version != this.SelectionVersion) { return; }
+                if (this.Enabled && this.CurrentImage is { PlainFileProblem: { } problem } && this.OfferMakePlain(file, problem)) {
+                    this.OpenFile(fileName, removeRecent);
+                    return;
+                }
+                if (this.VhdFileName == null) {
+                    this.VhdFileName = previous;
+                    UpdateData(previous);
+                }
                 if (removeRecent) {
                     if (Medo.MessageBox.ShowError(this, string.Format("Cannot open \"{0}\".\n\n{1}\n\nDo you wish to remove it from list?", file.Name, ex.Message), MessageBoxButtons.YesNo) == DialogResult.Yes) {
                         Recent.Remove(fileName);
@@ -795,10 +693,16 @@ namespace VhdAttach {
             }
         }
 
-        private void SelectImage(FileInfo file) {
+        private async Task<bool> SelectImage(FileInfo file) {
             this.VhdFileName = file.FullName;
             UpdateData(this.VhdFileName);
-            Recent.Push(this.VhdFileName);
+            var version = this.SelectionVersion;
+            await this.RefreshTask;
+            if (this.IsDisposed || this.Disposing || version != this.SelectionVersion) { return false; }
+            if (this.CurrentImage?.Error is { } error) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error); }
+            Recent.Push(file.FullName);
+            UpdateRecent();
+            return true;
         }
 
 
@@ -807,32 +711,22 @@ namespace VhdAttach {
             CheckErrors();
         }
 
-        private void mnuAttach_ButtonClick(object sender, EventArgs e) {
-            if (this.VhdFileName == null || !mnuAttach.Enabled) { return; }
+        private void mnuAttach_ButtonClick(object sender, EventArgs e) => AttachSelected(this.PendingVhdxLog);
+        private void mnuAttachReadOnly_Click(object sender, EventArgs e) => AttachSelected(true);
 
-            using (var form = new AttachForm(new FileInfo(this.VhdFileName), this.PendingVhdxLog, false)) {
+        private async void AttachSelected(bool readOnly) {
+            if (!await ReadyForCommandAsync() || this.VhdFileName == null || !mnuAttach.Enabled) { return; }
+            using (var form = new AttachForm(new FileInfo(this.VhdFileName), readOnly || this.PendingVhdxLog, false)) {
                 form.StartPosition = FormStartPosition.CenterParent;
                 form.ShowDialog(this);
                 if (form.RecoveredFileName != null) { this.OpenFile(form.RecoveredFileName); }
+                else { UpdateData(this.VhdFileName); }
             }
-            UpdateData(this.VhdFileName);
             AllowSetForegroundWindowToExplorer();
         }
 
-        private void mnuAttachReadOnly_Click(object sender, EventArgs e) {
-            if (this.VhdFileName == null || !mnuAttach.Enabled) { return; }
-
-            using (var form = new AttachForm(new FileInfo(this.VhdFileName), true, false)) {
-                form.StartPosition = FormStartPosition.CenterParent;
-                form.ShowDialog(this);
-                if (form.RecoveredFileName != null) { this.OpenFile(form.RecoveredFileName); }
-            }
-            UpdateData(this.VhdFileName);
-            AllowSetForegroundWindowToExplorer();
-        }
-
-        private void mnuDetach_Click(object sender, EventArgs e) {
-            if (this.VhdFileName == null) { return; }
+        private async void mnuDetach_Click(object sender, EventArgs e) {
+            if (!await ReadyForCommandAsync() || this.VhdFileName == null || !mnuDetach.Enabled) { return; }
 
             using (var form = new DetachForm(new FileInfo[] { new FileInfo(this.VhdFileName) })) {
                 form.StartPosition = FormStartPosition.CenterParent;
@@ -843,37 +737,27 @@ namespace VhdAttach {
 
 
         private void mnuAutomount_DropDownOpening(object sender, EventArgs e) {
-            this.UpdateAutoMountMenu(ServiceSettings.AutoAttachVhdList);
+            this.UpdateAutoMountMenu(this.CurrentImage?.Startup, this.CurrentImage?.StartupProblem);
         }
 
-        private void UpdateAutoMountMenu(IEnumerable<FileWithOptions> entries) => RefreshAutoMountMenu(entries, null);
-
-        private void RefreshAutoMountMenu(IEnumerable<FileWithOptions> entries, Medo.IO.VirtualDisk disk) {
+        private void UpdateAutoMountMenu(FileWithOptions entry, string problem) {
             mnuAutomount.ToolTipText = null;
-            if (VsuxOperations.IsVsuxPath(this.VhdFileName)) {
+            if (this.CurrentImage == null || this.CurrentImage.Error != null || this.CurrentImage.IsVsux) {
                 mnuAutomount.Tag = null;
                 mnuAutomount.Text = "Auto-mount";
-                mnuAutomountNormal.Enabled = false;
-                mnuAutomountReadonly.Enabled = false;
-                mnuAutomountDisable.Enabled = false;
+                mnuAutomount.Image = mnuAutomountDisable.Image;
+                mnuAutomount.Enabled = mnuAutomountNormal.Enabled = mnuAutomountReadonly.Enabled = mnuAutomountDisable.Enabled = false;
                 return;
             }
-            var entry = FileWithOptionsCollection.FindEntry(entries, this.VhdFileName);
-            string problem = null;
-            if (!this.PendingVhdxLog && entry != null && !entry.IsNetworkPath) {
-                try {
-                    if (entry.NeedsIdentityConfirmation) {
-                        problem = "Confirm this image before auto-mounting it.";
-                    } else {
-                        // Reuse the information handle on the periodic menu refresh.
-                        var identity = disk == null ? entry.ReadAutoAttachIdentity()
-                            : FileWithOptions.AutoAttachToken(PathGuard.GetIdentity(this.VhdFileName), FileWithOptions.ReadAutoAttachDiskId(disk));
-                        if (identity != entry.AutoAttachIdentity) { problem = "The image at this path has changed."; }
-                    }
-                } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
-                    problem = "Could not verify this image. " + ex.Message;
-                }
+            if (entry == null && problem != null) {
+                mnuAutomount.Tag = null;
+                mnuAutomount.Text = "Auto-mount unavailable";
+                mnuAutomount.ToolTipText = problem;
+                mnuAutomount.Image = mnuAutomountDisable.Image;
+                mnuAutomount.Enabled = mnuAutomountNormal.Enabled = mnuAutomountReadonly.Enabled = mnuAutomountDisable.Enabled = false;
+                return;
             }
+            mnuAutomount.Enabled = true;
 
             var configured = entry != null;
             var iso = this.VhdFileName?.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) == true;
@@ -886,10 +770,6 @@ namespace VhdAttach {
                 mnuAutomount.Enabled = configured;
                 mnuAutomount.Tag = configured ? true : null;
                 mnuAutomount.Text = configured ? "Disable auto-mount" : "Auto-mount";
-                mnuAutomount.Image = mnuAutomountDisable.Image;
-            } else if (this.VhdFileName == null) {
-                mnuAutomount.Tag = null;
-                mnuAutomount.Text = "Auto-mount";
                 mnuAutomount.Image = mnuAutomountDisable.Image;
             } else if (problem != null) {
                 mnuAutomount.Tag = entry;
@@ -933,14 +813,18 @@ namespace VhdAttach {
             } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
                 Medo.MessageBox.ShowError(this, "Could not update auto-mount. Review this image in Options.\n\n" + ex.Message);
             }
-            mnuAutomount_DropDownOpening(null, null);
+            UpdateData(this.VhdFileName);
         }
 
         private void mnuAutomountDisable_Click(object sender, EventArgs e) {
-            var list = new FileWithOptionsCollection(ServiceSettings.AutoAttachVhdList);
-            list.Remove(this.VhdFileName);
-            SaveAutomountSettings(list);
-            mnuAutomount_DropDownOpening(null, null);
+            try {
+                var list = new FileWithOptionsCollection(ServiceSettings.AutoAttachVhdList);
+                list.Remove(this.VhdFileName);
+                SaveAutomountSettings(list);
+            } catch (Exception ex) when (FileWithOptionsCollection.IsImageError(ex)) {
+                Medo.MessageBox.ShowError(this, "Could not disable auto-mount.\n\n" + ex.Message);
+            }
+            UpdateData(this.VhdFileName);
         }
 
         private void SaveAutomountSettings(IEnumerable<FileWithOptions> files) {
@@ -964,68 +848,40 @@ namespace VhdAttach {
 
 
         private void mnuDrive_DropDownOpening(object sender, EventArgs e) {
-            string attachedDevice = null;
-            var volumes = new List<Volume>();
-            try {
-                attachedDevice = this.GetSelectedAttachedPath();
-                if (attachedDevice != null) { volumes.AddRange(Volume.GetVolumesOnPhysicalDrive(attachedDevice)); }
-            } catch { }
-            this.UpdateDriveMenu(attachedDevice, volumes);
+            if (this.CurrentImage is { Error: null } image) { this.UpdateDriveMenu(image.Device, image.Volumes); }
         }
 
-        private void UpdateDriveMenu(string attachedDevice, IList<Volume> volumes) {
-            string newMenuTitle = null;
-
+        private void UpdateDriveMenu(string attachedDevice, (Volume Volume, string Letter)[] volumes) {
             mnuDrive.Tag = null;
             mnuDrive.Text = "Drive";
             mnuDrive.DropDownItems.Clear();
-
             if (attachedDevice != null) {
-                var availableVolumes = new List<Volume>();
-                foreach (var volume in volumes) {
-                    if (volume.DriveLetter2 != null) {
-                        availableVolumes.Add(volume);
+                foreach (var (volume, letter) in volumes) {
+                    if (letter == null) { continue; }
+                    mnuDrive.DropDownItems.Add(new ToolStripMenuItem("Open " + letter, null, mnuDriveOpen_Click) { Tag = volume });
+                    if (mnuDrive.Tag == null) {
+                        mnuDrive.Tag = volume;
+                        mnuDrive.Text = letter;
                     }
                 }
-                if (availableVolumes.Count > 0) {
-                    foreach (var volume in availableVolumes) {
-                        mnuDrive.DropDownItems.Add(new ToolStripMenuItem("Open " + volume.DriveLetter3, null, mnuDriveOpen_Click) { Tag = volume });
-                        if (newMenuTitle == null) {
-                            mnuDrive.Tag = volume;
-                            newMenuTitle = volume.DriveLetter3;
-                        }
-                    }
-                }
-
-                if (volumes.Count > 0) {
-                    if (mnuDrive.DropDownItems.Count > 0) {
-                        mnuDrive.DropDownItems.Add(new ToolStripSeparator());
-                    }
-                    foreach (var volume in volumes) {
-                        if (volume.DriveLetter2 != null) {
-                            mnuDrive.DropDownItems.Add(new ToolStripMenuItem("Change drive letter " + volume.DriveLetter2, null, mnuDriveLetter_Click) { Tag = volume });
-                        } else {
-                            if (mnuDrive.Tag == null) { mnuDrive.Tag = volume; }
-                            mnuDrive.DropDownItems.Add(new ToolStripMenuItem("Add drive letter", null, mnuDriveLetter_Click) { Tag = volume });
-                        }
-                    }
+                if (mnuDrive.DropDownItems.Count > 0) { mnuDrive.DropDownItems.Add(new ToolStripSeparator()); }
+                foreach (var (volume, letter) in volumes) {
+                    mnuDrive.Tag ??= volume;
+                    var label = letter == null ? "Add drive letter" : "Change drive letter " + letter[..2];
+                    mnuDrive.DropDownItems.Add(new ToolStripMenuItem(label, null, mnuDriveLetter_Click) { Tag = volume });
                 }
                 if (VsuxOperations.IsVsuxPath(this.VhdFileName)) {
                     if (mnuDrive.DropDownItems.Count > 0) { mnuDrive.DropDownItems.Add(new ToolStripSeparator()); }
                     mnuDrive.DropDownItems.Add("Disk Manager…", null, (s, args) => this.OpenDiskManager());
                 }
             }
-
-            if (newMenuTitle == null) { newMenuTitle = "Drive"; }
-            mnuDrive.Text = newMenuTitle;
-
-            mnuDrive.Enabled = (mnuDrive.DropDownItems.Count > 0);
+            mnuDrive.Enabled = mnuDrive.DropDownItems.Count > 0;
         }
 
         private void mnuDrive_ButtonClick(object sender, EventArgs e) {
             var volume = ((ToolStripDropDownItem)sender).Tag as Volume;
             if (volume != null) {
-                if (volume.DriveLetter2 != null) {
+                if (this.CurrentImage.Volumes.Any(v => v.Volume.VolumeName == volume.VolumeName && v.Letter != null)) {
                     mnuDriveOpen_Click(sender, e);
                 } else {
                     mnuDriveLetter_Click(sender, e);
@@ -1035,15 +891,20 @@ namespace VhdAttach {
             }
         }
 
-        private void mnuDriveOpen_Click(object sender, EventArgs e) {
+        private async void mnuDriveOpen_Click(object sender, EventArgs e) {
             var volume = ((ToolStripDropDownItem)sender).Tag as Volume;
-            if (volume != null) {
-                var drive = new DriveInfo(volume.DriveLetter3);
-                if (drive.IsReady) {
-                    Process.Start(new ProcessStartInfo(volume.DriveLetter3) { UseShellExecute = true }); //.NET does not shell-execute by default
-                } else {
-                    Process.Start("explorer.exe", "/select," + volume.DriveLetter3);
-                }
+            if (volume == null || this.CurrentImage == null) { return; }
+            var version = this.SelectionVersion;
+            var letter = this.CurrentImage.Volumes.FirstOrDefault(v => v.Volume.VolumeName == volume.VolumeName).Letter;
+            if (letter == null) { return; }
+            try {
+                var (ready, current) = await Task.Run(() => (new DriveInfo(letter).IsReady, volume.DriveLetter3));
+                if (this.IsDisposed || this.Disposing || version != this.SelectionVersion) { return; }
+                if (current != letter) { UpdateData(this.VhdFileName); return; }
+                if (ready) { Process.Start(new ProcessStartInfo(letter) { UseShellExecute = true }); }
+                else { Process.Start("explorer.exe", "/select," + letter); }
+            } catch (Exception error) when (FileWithOptionsCollection.IsImageError(error)) {
+                if (!this.IsDisposed && !this.Disposing && version == this.SelectionVersion) { Medo.MessageBox.ShowError(this, error.Message); }
             }
         }
 
@@ -1139,28 +1000,33 @@ namespace VhdAttach {
         #endregion
 
 
-        private void OpenFromCommandLineArgs() { //goes through all files until it can open one and redirects all other files to new instances with /OpenOrExit argument. That argument ensures that each new instance will close in case of error.
+        private async void OpenFromCommandLineArgs() {
             var filesToOpen = Medo.Application.Args.Current.GetValues(null);
-            FileInfo iFile;
-            for (int i = 0; i < filesToOpen.Length; ++i) {
-                iFile = new FileInfo(filesToOpen[i]);
+            void ReportError(string path, Exception ex) {
+                Medo.MessageBox.ShowError(this, string.Format("Cannot open \"{0}\".\n\n{1}", Path.GetFileName(path), ex.Message));
+                if (Medo.Application.Args.Current.ContainsKey("OpenOrExit")) { System.Environment.Exit(2); }
+            }
+            await OpenCommandLineImagesAsync(filesToOpen, ReportError, async path => {
+                Process.Start(Utility.GetProcessStartInfo(Environment.ProcessPath, @"/OpenOrExit """ + path + @""""));
+                await Task.Delay(100 / Environment.ProcessorCount);
+            });
+        }
+
+        internal async Task OpenCommandLineImagesAsync(string[] filesToOpen, Action<string, Exception> reportError, Func<string, Task> openWindow) {
+            var useThisWindow = true;
+            foreach (var path in filesToOpen) {
+                if (IsDisposed || Disposing) { return; }
                 try {
-                    if (!iFile.Exists) { throw new IOException("File not found."); }
-                    this.SelectImage(iFile);
-
-                    //send all other files to second instances
-                    for (int j = i + 1; j < filesToOpen.Length; ++j) {
-                        var jFile = new FileInfo(filesToOpen[j]);
-                        Process.Start(Utility.GetProcessStartInfo(Environment.ProcessPath, @"/OpenOrExit """ + jFile.FullName + @""""));
-                        Thread.Sleep(100 / Environment.ProcessorCount);
+                    var file = new FileInfo(path);
+                    if (useThisWindow) {
+                        // A newer selection also claims this window. Only a failed open should try the next file here.
+                        await SelectImage(file);
+                        useThisWindow = false;
+                    } else {
+                        await openWindow(file.FullName);
                     }
-                    break; //i
-
                 } catch (Exception ex) {
-                    Medo.MessageBox.ShowError(this, string.Format("Cannot open \"{0}\".\n\n{1}", iFile.Name, ex.Message));
-                    if (Medo.Application.Args.Current.ContainsKey("OpenOrExit")) {
-                        System.Environment.Exit(2);
-                    }
+                    reportError(path, ex);
                 }
             }
         }
@@ -1217,60 +1083,11 @@ namespace VhdAttach {
         }
 
 
-        private void tmrUpdateMenu_Tick(object sender, EventArgs e) {
-            // Never contend with a modal repair or detach operation for exclusive access.
-            if (!this.Enabled || this.OwnedForms.Length != 0) { return; }
-#if DEBUG
-            var sw = Stopwatch.StartNew();
-#endif
-            if (this.VhdFileName == null) {
-                mnuRefresh.Enabled = false;
-                mnuAttach.Enabled = false;
-                mnuDetach.Enabled = false;
-                mnuAutomount.Enabled = false;
-                mnuDrive.Enabled = false;
-                return;
-            }
+        private void tmrUpdateMenu_Tick(object sender, EventArgs e) => this.PollImage();
 
-            if (VsuxOperations.IsVsuxPath(this.VhdFileName)) {
-                this.UpdateVsuxData(this.VhdFileName, forceRefresh: false);
-                return;
-            }
-
-            try {
-                mnuRefresh.Enabled = true;
-
-                if (!File.Exists(this.VhdFileName)) {
-                    mnuAttach.Enabled = mnuDetach.Enabled = mnuAutomount.Enabled = mnuDrive.Enabled = this.mnuMaintenance.Enabled = false;
-                    return;
-                }
-                var pending = VhdxHeader.NeedsLogReplay(this.VhdFileName);
-                if (pending != this.PendingVhdxLog || (pending && !this.mnuMaintenance.Enabled)) {
-                    this.UpdateData(this.VhdFileName);
-                    return;
-                }
-                if (pending) { return; }
-                using (var document = new Medo.IO.VirtualDisk(this.VhdFileName)) {
-                    document.Open(Medo.IO.VirtualDiskAccessMask.GetInfo | Medo.IO.VirtualDiskAccessMask.Detach); //Workaround: The VirtualDiskAccessMask parameter must include the VIRTUAL_DISK_ACCESS_DETACH (0x00040000) flag.
-                    string attachedDevice = null;
-                    try {
-                        attachedDevice = document.GetAttachedPath();
-                    } catch { }
-
-                    mnuAttach.Enabled = string.IsNullOrEmpty(attachedDevice);
-                    mnuDetach.Enabled = !mnuAttach.Enabled;
-                    mnuAutomount.Enabled = true;
-                    mnuDrive.Enabled = true;
-                    this.mnuMaintenance.Enabled = document.DiskType != Medo.IO.VirtualDiskType.Iso;
-                    this.mnuProtectVsux.Enabled = mnuAttach.Enabled && string.Equals(Path.GetExtension(this.VhdFileName), ".vhdx", StringComparison.OrdinalIgnoreCase);
-                    if (!mnuAutomount.DropDownButtonPressed) { RefreshAutoMountMenu(ServiceSettings.AutoAttachVhdList, document); }
-                    if (!mnuDrive.DropDownButtonPressed) { mnuDrive_DropDownOpening(null, null); }
-                }
-            } catch { }
-#if DEBUG
-            sw.Stop();
-            Debug.WriteLine("VhdAttach: Menu update in " + sw.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " milliseconds.");
-#endif
+        private void PollImage() {
+            if (this.VhdFileName == null || !this.Enabled || this.OwnedForms.Length != 0 || this.WaitingVersion == this.SelectionVersion || !this.RefreshTask.IsCompleted) { return; }
+            this.RefreshTask = this.RefreshImageAsync(this.VhdFileName, this.SelectionVersion, this.CurrentImage);
         }
 
 

@@ -235,13 +235,27 @@ namespace VhdAttachTest {
             }
         }
 
+        [TestMethod]
+        [TestCategory("Quick")]
+        public void VsuxLockRejectsAChangedDiskIdBeforeAuthenticationOrDetach() {
+            var path = Path.Join(Folder, "archive.vsux");
+            var fixture = VsuxRecoveryTest.CreateStructuralFixture();
+            "vsuxlock"u8.CopyTo(fixture);
+            File.WriteAllBytes(path, fixture);
+            Assert.ThrowsExactly<IOException>(() => VsuxForm.LockImage(path, null, PathGuard.GetIdentity(path), null, Guid.NewGuid()));
+            Assert.IsTrue(VsuxOperations.IsLockedForRemoval(path));
+        }
+
         [STATestMethod]
+        [TestCategory("Quick")]
         public void RemovalIdentitySurvivesElevationAndKeepsAll128Bits() {
             var id = new PathGuard.FileIdentity(ulong.MaxValue, 1, 0xFFFF0000FFFF0000);
-            using var dialog = new VsuxForm("Lock", @"X:\external images\archive.vsux", expectedIdentity: id);
+            var diskId = Guid.NewGuid();
+            using var dialog = new VsuxForm("Lock", @"X:\external images\archive.vsux", expectedIdentity: id, expectedDiskId: diskId);
             var arguments = dialog.CreateElevatedStartInfo().ArgumentList;
             var args = new Medo.Application.Args(arguments.ToArray(), 0, arguments.Count);
             Assert.AreEqual(id, PathGuard.FileIdentity.Parse(args.GetValue("FileIdentity", "")));
+            Assert.AreEqual(diskId.ToString("D"), args.GetValue("ExpectedDiskId", ""));
             Assert.IsTrue(args.ContainsKey("VsuxLock"));
             Assert.AreEqual(1, args.GetValues("").Length);
             foreach (var token in new[] { null, "", new string('0', 48), new string('G', 48), id.Token + "1" }) {

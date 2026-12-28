@@ -262,6 +262,7 @@ namespace VhdAttachTest {
             Assert.IsNull(RecoveryCenter.MatchReceipt(RecoveryCenter.FromSelection(path), [legacy]).Sha256);
         }
 
+        [TestCategory("Quick")]
         [TestMethod]
         public void Audit_OnlyAcceptsLocalSuccessfulOperationsAndValidSha256() {
             var backup = Path.Combine(this.Folder, "missing.vhdx");
@@ -269,7 +270,15 @@ namespace VhdAttachTest {
             Assert.AreEqual(hash, Read(backup + "|" + hash)?.Sha256);
             Assert.AreEqual(hash, Read(backup + "|" + hash, operation: "Backup")?.Sha256);
             Assert.IsNull(Read(backup + "|bad", operation: "Backup"));
-            Assert.IsNull(Read(backup + "|" + hash, operation: "VSUX Recover a VHDX copy"));
+            foreach (var type in new[] { "VSUX", "VHDX" }) {
+                var recover = type + " Recover a VHDX copy";
+                var entry = Read(backup, operation: recover);
+                Assert.AreEqual("Replay completed on copy", entry?.Status);
+                Assert.IsFalse(entry.Metadata);
+                Assert.IsNull(entry.Sha256);
+                Assert.IsNull(Read(backup + "|" + hash, operation: recover));
+                Assert.IsTrue(Read(this.Folder, operation: type + " Repair original with metadata backup").Metadata);
+            }
             Assert.IsNull(Read(backup, operation: "Backup")?.Sha256);
             Assert.IsNull(Read(backup + "|bad"));
             Assert.IsNull(Read(backup + "|" + hash, "started"));
@@ -278,7 +287,6 @@ namespace VhdAttachTest {
             Assert.IsNull(Read(backup + ":stream.vhdx|" + hash));
             Assert.IsNull(RecoveryCenter.ParseAuditLine("{partial succeeded"));
             Assert.AreEqual("Verified at creation", Read(backup, operation: "Backup")?.Status);
-            Assert.IsTrue(Read(this.Folder, operation: "VSUX Repair original with metadata backup").Metadata);
             Assert.AreEqual(0, Directory.GetFiles(this.Folder).Length);
 
             static RecoveryCenter.Entry Read(string details, string result = "succeeded", string operation = "Resumable backup") =>

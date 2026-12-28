@@ -213,6 +213,34 @@ namespace VhdAttachTest {
         }
 
         [TestMethod]
+        public void MaintenancePreviewsPreserveDetachedImageAndLeaveNoOutputs() {
+            var path = Path.Combine(Folder, "source.vhdx");
+            using (var disk = new Medo.IO.VirtualDisk(path)) {
+                disk.Create(64 * MiB, Medo.IO.VirtualDiskCreateOptions.None, 0, 0, Medo.IO.VirtualDiskType.Vhdx);
+            }
+            var before = ScratchDisk.HashFile(path);
+            using var api = new AutomationOperations(Folder, 128 * MiB, allowWrite: false);
+            var id = RequireImage(Execute(api, "image_inspect", new { path })).ImageId;
+            var plan = Preview("image_backup", new { path, destination = "copy.vhdx" });
+            Assert.IsTrue(plan.GetProperty("requiresSameDiskApproval").GetBoolean());
+            var expectedSelection = plan.GetProperty("selection").GetString();
+            Preview("image_compact", new { path, expectedSelection, backupPath = "compact.vhdx" });
+            Preview("image_resize", new { path, expectedSelection, backupPath = "resize.vhdx", sizeBytes = 128 * MiB });
+            Preview("image_convert", new { path, expectedSelection, destination = "out.vhd" });
+            Assert.AreEqual(before, ScratchDisk.HashFile(path));
+            CollectionAssert.AreEqual(new[] { path }, Directory.GetFileSystemEntries(Folder));
+
+            JsonElement Preview(string operation, object input) {
+                var result = Execute(api, operation, input);
+                Assert.IsTrue(result.Success, result.Error?.Message);
+                var data = JsonSerializer.SerializeToElement(result.Data, JsonOptions);
+                Assert.IsTrue(data.GetProperty("dryRun").GetBoolean());
+                Assert.AreEqual(id, data.GetProperty("imageId").GetString());
+                return data;
+            }
+        }
+
+        [TestMethod]
         [TestCategory("Elevated")]
         [TestCategory("AutomationNative")]
         public void NativeWorkflow_PreservesPayloadAcrossSafeDetachAndReadOnlyReattach() {

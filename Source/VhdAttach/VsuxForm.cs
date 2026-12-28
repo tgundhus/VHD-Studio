@@ -17,6 +17,7 @@ namespace VhdAttach {
         private readonly string FilePath;
         private readonly bool ReadOnly;
         private readonly PathGuard.FileIdentity? ExpectedIdentity;
+        private readonly Guid? ExpectedDiskId;
         private readonly string Destination;
         private readonly bool ResumeCopy;
         private readonly bool ContinueVerified;
@@ -30,7 +31,7 @@ namespace VhdAttach {
         private bool IsBusy;
         private bool IsReplaying;
 
-        public VsuxForm(string operation, string path, bool readOnly = false, string destination = null, long sizeInBytes = 0, bool fixedSize = false, bool createSinglePartition = false, PathGuard.FileIdentity? expectedIdentity = null, bool resumeCopy = false, bool continueVerified = false) {
+        public VsuxForm(string operation, string path, bool readOnly = false, string destination = null, long sizeInBytes = 0, bool fixedSize = false, bool createSinglePartition = false, PathGuard.FileIdentity? expectedIdentity = null, bool resumeCopy = false, bool continueVerified = false, Guid? expectedDiskId = null) {
             if (!string.Equals(operation, "Attach", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(operation, "Lock", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(operation, "Protect", StringComparison.OrdinalIgnoreCase)
@@ -45,13 +46,14 @@ namespace VhdAttach {
             }
             this.Operation = operation.ToLowerInvariant();
             if ((resumeCopy || continueVerified) && (this.Operation != "recover" || (resumeCopy && continueVerified))) {
-                throw new ArgumentException("Select just one resume mode for VSUX recovery.");
+                throw new ArgumentException("Select just one resume mode for copy recovery.");
             }
             this.ResumeCopy = resumeCopy;
             this.ContinueVerified = continueVerified;
             this.FilePath = Path.GetFullPath(path);
             this.ReadOnly = readOnly;
             this.ExpectedIdentity = expectedIdentity;
+            this.ExpectedDiskId = expectedDiskId;
             this.Destination = destination == null ? null : Path.GetFullPath(destination);
             this.SizeInBytes = sizeInBytes;
             this.FixedSize = fixedSize;
@@ -96,7 +98,7 @@ namespace VhdAttach {
             _ => this.ReadOnly ? "Attach read-only" : "Attach"
         };
 
-        public static DialogResult RunOperation(IWin32Window owner, string operation, string path, bool readOnly = false, string destination = null, long sizeInBytes = 0, bool fixedSize = false, bool createSinglePartition = false, PathGuard.FileIdentity? expectedIdentity = null, bool resumeCopy = false, bool continueVerified = false) {
+        public static DialogResult RunOperation(IWin32Window owner, string operation, string path, bool readOnly = false, string destination = null, long sizeInBytes = 0, bool fixedSize = false, bool createSinglePartition = false, PathGuard.FileIdentity? expectedIdentity = null, bool resumeCopy = false, bool continueVerified = false, Guid? expectedDiskId = null) {
             var ownerForm = owner is Form candidate && candidate is not MainForm ? candidate : null;
             var ownerOpacity = ownerForm?.Opacity ?? 1;
             var ownerTaskbar = ownerForm?.ShowInTaskbar ?? false;
@@ -105,7 +107,7 @@ namespace VhdAttach {
                     ownerForm.Opacity = 0;
                     ownerForm.ShowInTaskbar = false;
                 }
-                using (var form = new VsuxForm(operation, path, readOnly, destination, sizeInBytes, fixedSize, createSinglePartition, expectedIdentity, resumeCopy, continueVerified)) { return form.ShowDialog(owner); }
+                using (var form = new VsuxForm(operation, path, readOnly, destination, sizeInBytes, fixedSize, createSinglePartition, expectedIdentity, resumeCopy, continueVerified, expectedDiskId)) { return form.ShowDialog(owner); }
             } finally {
                 if (ownerForm != null && !ownerForm.IsDisposed) {
                     ownerForm.Opacity = ownerOpacity;
@@ -122,6 +124,7 @@ namespace VhdAttach {
             arguments.Add("/Vsux" + this.Operation);
             arguments.Add(this.FilePath);
             if (this.ExpectedIdentity.HasValue) { arguments.Add("/FileIdentity=" + this.ExpectedIdentity.Value.Token); }
+            if (this.ExpectedDiskId.HasValue) { arguments.Add("/ExpectedDiskId=" + this.ExpectedDiskId.Value.ToString("D")); }
             if (this.Destination != null) { arguments.Add(this.Destination); }
             if (this.ReadOnly) { arguments.Add("/readonly"); }
             if (this.ResumeCopy) { arguments.Add("/ResumeCopy"); }
@@ -139,9 +142,9 @@ namespace VhdAttach {
             var result = DialogResult.Cancel;
             try {
                 if (!Ui.IsElevated) {
-                    this.StatusLabel.Text = this.Operation == "createdisk" ? "Waiting for administrator approval and disk creation…" : "Waiting for administrator approval and the VSUX operation…";
+                    this.StatusLabel.Text = "Waiting for administrator approval…";
                     using (var process = Process.Start(this.CreateElevatedStartInfo())) {
-                        if (process == null) { throw new InvalidOperationException("The VSUX operation could not start."); }
+                        if (process == null) { throw new InvalidOperationException("The elevated operation could not start."); }
                         await process.WaitForExitAsync();
                         result = process.ExitCode == 0 ? DialogResult.OK : process.ExitCode == 2 ? DialogResult.Cancel : process.ExitCode == 3 ? DialogResult.Retry : DialogResult.Abort;
                     }
@@ -192,7 +195,7 @@ namespace VhdAttach {
                 this.Activate();
                 var message = ex.Message;
                 var statusPath = this.Destination ?? this.FilePath;
-                if (File.Exists(statusPath)) {
+                if (VsuxOperations.IsVsuxPath(statusPath) && File.Exists(statusPath)) {
                     try { message += Environment.NewLine + Environment.NewLine + await Task.Run(() => VsuxOperations.Status(statusPath)); } catch { }
                 }
                 Medo.MessageBox.ShowError(this, this.ActionTitle + " failed.\n\n" + message);
@@ -208,7 +211,7 @@ namespace VhdAttach {
 
         private static void CheckMetadataRepair() {
             if (StrictSafety.Enabled) {
-                throw new InvalidOperationException("Strict data safety requires a full backup. Use Maintenance → Repair for VHDX, or recover a separate VHDX copy for VSUX.");
+                throw new InvalidOperationException("Recover a separate VHDX copy. To repair an ordinary VHDX in place, use Maintenance → Repair with a verified full backup.");
             }
         }
 
@@ -222,12 +225,12 @@ namespace VhdAttach {
             return new Storage.PromptForm("Repair original with metadata backup", summary, destructive: true) { ShowInTaskbar = true }.RequireTyping("REPLAY");
         }
 
-        internal static void LockImage(string path, string secret, PathGuard.FileIdentity? expectedIdentity, ImageSession previous) {
+        internal static void LockImage(string path, string secret, PathGuard.FileIdentity? expectedIdentity, ImageSession previous, Guid? expectedDiskId = null) {
             var didDetach = VsuxOperations.DetachAndLock(path, secret, () => {
                 if (expectedIdentity.HasValue && PathGuard.GetIdentity(path) != expectedIdentity.Value) {
                     throw new IOException("The VSUX image changed. Refresh the drive list before trying again.");
                 }
-            });
+            }, expectedDiskId);
             // Restoring the lock alone cannot confirm a safe detach after an interruption.
             if (didDetach) { previous?.Complete(path); }
         }
@@ -260,7 +263,9 @@ namespace VhdAttach {
             });
             string metadataBackup = null;
             await Task.Run(() => {
-                var auditOperation = this.Operation == "createdisk" ? this.ActionTitle : "VSUX " + this.ActionTitle;
+                var auditOperation = this.Operation == "createdisk" ? this.ActionTitle
+                    : this.Operation is "recover" or "replaylog" && !VsuxOperations.IsVsuxPath(this.FilePath) ? "VHDX " + this.ActionTitle
+                    : "VSUX " + this.ActionTitle;
                 AuditLog.Started(auditOperation, this.FilePath, this.Destination);
                 try {
                     if (this.Operation is "protect" or "portable" or "convert") {
@@ -271,7 +276,7 @@ namespace VhdAttach {
                         case "createdisk": NewDiskCreation.Create(this.FilePath, this.SizeInBytes, this.FixedSize, this.CreateSinglePartition); break;
                         case "protect": VsuxOperations.Protect(this.FilePath, this.Destination, secret); break;
                         case "lock":
-                            LockImage(this.FilePath, secret, this.ExpectedIdentity, ImageSession.ForDetach(this.FilePath));
+                            LockImage(this.FilePath, secret, this.ExpectedIdentity, ImageSession.ForDetach(this.FilePath), this.ExpectedDiskId);
                             break;
                         case "portable": VsuxOperations.MakeSelfContained(this.FilePath, secret); break;
                         case "convert": VsuxOperations.ConvertToVhdx(this.FilePath, this.Destination, secret); break;
@@ -286,7 +291,8 @@ namespace VhdAttach {
                                 })), this.ResumeCopy, (path, bytes) => CopyDestination.ConfirmTail(this, path, bytes),
                                 this.ContinueVerified, () => this.Invoke(() => Medo.MessageBox.ShowQuestion(this,
                                     "Both files match the saved SHA-256 checksum. Replay the pending log on this copy?\n\n"
-                                    + this.Destination + "\n\nWindows will change the copy and remove its mount lock. Replay cannot be paused."
+                                    + this.Destination + "\n\nWindows will change the copy. Replay cannot be paused."
+                                    + (VsuxOperations.IsVsuxPath(this.FilePath) ? " The copy will have no mount lock." : "")
                                     + "\n\nThe original stays unchanged.\n" + this.FilePath,
                                     "Continue verified copy", MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) == DialogResult.Yes));
                             break;

@@ -14,6 +14,7 @@ namespace VhdAttach {
     internal static class LogRecoveryPrompt {
         private const string MetadataMethod = "Repair original with metadata backup";
         private const string CopyMethod = "Recover a VHDX copy…";
+        private const string MaintenanceMethod = "Open Maintenance → Repair…";
 
         internal static VsuxInfo InspectVsux(string path) {
             // GetInfo alone permits active writers and can report a masked pending image as simply locked.
@@ -61,28 +62,39 @@ namespace VhdAttach {
             }
         }
 
+        internal static Storage.PromptForm CreateRecoveryChoice(bool strict) {
+            var alternative = strict
+                ? "To repair the original, use Maintenance → Repair. Strict data safety requires a verified full backup first. After repair, choose Attach read-only to inspect the image."
+                : "Repair original changes the original after verifying a small metadata snapshot. The snapshot cannot restore your files or guarantee an undo.";
+            return new Storage.PromptForm("Pending VHDX log",
+                "Attach stopped because this image has unfinished VHDX metadata updates.\n\n"
+                + "Recover a VHDX copy preserves the original. Only the verified copy will be repaired and attached read-only.\n\n"
+                + alternative)
+                .AddChoice("method", "Recovery method", [CopyMethod, strict ? MaintenanceMethod : MetadataMethod], CopyMethod);
+        }
+
         public static RecoveryResult Offer(IWin32Window owner, string imagePath, bool offerCopy = true) {
             try {
-                if (StrictSafety.Enabled) {
-                    if (VsuxOperations.IsVsuxPath(imagePath)) { return VsuxRecovery.Offer(owner, imagePath); }
-                    if (Medo.MessageBox.ShowQuestion(owner,
-                        "Strict data safety requires a verified full backup before Windows can replay the pending log.\n\n"
-                        + "Open Maintenance → Repair to review Replay log? After a successful repair, select Attach read-only to check the image.",
-                        MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) == DialogResult.Yes) {
-                        using var maintenance = new MaintenanceForm(imagePath, "Repair");
-                        maintenance.ShowDialog(owner);
-                    }
-                    // Maintenance can launch a separate elevated process and returns no proof of repair.
-                    return new(DialogResult.Cancel);
+                var strict = StrictSafety.Enabled;
+                var network = imagePath.StartsWith(@"\\", StringComparison.Ordinal);
+                if (VsuxOperations.IsVsuxPath(imagePath)) {
+                    if (network) { throw new NotSupportedException("Choose a local VSUX image for recovery."); }
+                    if (strict) { return VsuxRecovery.Offer(owner, imagePath); }
                 }
-                if (offerCopy && VsuxOperations.IsVsuxPath(imagePath)) {
-                    using var choice = new Storage.PromptForm("Pending VHDX log",
-                        "Attach stopped because this image has unfinished VHDX metadata updates.\n\n"
-                        + "Repair original changes the original after verifying a small metadata snapshot. The snapshot cannot restore your files or guarantee an undo.\n\n"
-                        + "Recover a VHDX copy preserves the original. Create a new copy, resume a partial copy or continue a verified copy before replay.")
-                        .AddChoice("method", "Recovery method", new[] { MetadataMethod, CopyMethod }, MetadataMethod);
+                if (network) {
+                    if (Medo.MessageBox.ShowQuestion(owner,
+                        "Copy recovery requires a local image. Open Maintenance → Repair to review Replay log for the original?",
+                        MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return new(DialogResult.Cancel); }
+                } else if (offerCopy) {
+                    using var choice = CreateRecoveryChoice(strict);
                     if (choice.ShowDialog(owner) != DialogResult.OK) { return new(DialogResult.Cancel); }
                     if (choice.GetText("method") == CopyMethod) { return VsuxRecovery.Offer(owner, imagePath); }
+                }
+                if (strict || network) {
+                    using var maintenance = new MaintenanceForm(imagePath, "Repair");
+                    maintenance.ShowDialog(owner);
+                    // Maintenance can launch a separate elevated process and returns no proof of repair.
+                    return new(DialogResult.Cancel);
                 }
 
                 var info = InspectMetadata(owner, () => VhdxLogRecovery.Inspect(imagePath));

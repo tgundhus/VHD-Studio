@@ -28,10 +28,10 @@ namespace VhdAttach.Storage {
         private IList<DiskInfo> Disks = new List<DiskInfo>();
         private bool IsBusy;
         private IList<PartitionInfo> Partitions = new List<PartitionInfo>();
-        private readonly int? InitialDiskNumber;
+        private (int? Number, string Image) RequestedDisk;
 
-        public DiskManagerForm(int? selectDiskNumber = null) {
-            this.InitialDiskNumber = selectDiskNumber;
+        public DiskManagerForm(int? selectDiskNumber = null, string imagePath = null) {
+            this.RequestedDisk = (selectDiskNumber, imagePath);
             this.Text = "Disk Manager - " + VhdAttachCommon.Branding.ProductName;
             this.Font = SystemFonts.MessageBoxFont;
             this.Icon = Ui.AppIcon;
@@ -98,7 +98,7 @@ namespace VhdAttach.Storage {
                 }
             };
             this.KeyPreview = true;
-            this.KeyDown += (s, e) => { if (e.KeyCode == Keys.F5) { this.RefreshAll(); e.Handled = true; } };
+            this.KeyDown += (s, e) => { if (e.KeyCode == Keys.F5 && !this.IsBusy) { this.RefreshAll(); e.Handled = true; } };
         }
 
         private static ListView CreateList(params string[] columns) {
@@ -113,18 +113,31 @@ namespace VhdAttach.Storage {
 
         #region Loading
 
-        private void RefreshAll() {
-            var selectedNumber = this.SelectedDisk?.Number ?? this.InitialDiskNumber;
+        private (int? Number, string Image) CurrentTarget => this.SelectedDisk is { } selected
+            ? (selected.Number, selected.IsVirtual ? selected.Location : null) : this.RequestedDisk;
+
+        internal static DiskInfo FindSelection(IList<DiskInfo> disks, int? number, string image) {
+            if (number == null && image == null) {
+                return disks.FirstOrDefault(disk => disk.IsVirtual) ?? disks.FirstOrDefault();
+            }
+            // A detached disk's number can be reused while the list loads or during UAC.
+            return disks.FirstOrDefault(disk => disk.Number == number && (image == null ||
+                (disk.IsVirtual && string.Equals(disk.Location, image, StringComparison.OrdinalIgnoreCase))));
+        }
+
+        private void RefreshAll(string operationResult = null, bool failed = false) {
+            this.RequestedDisk = this.CurrentTarget;
             try {
                 this.Cursor = Cursors.WaitCursor;
                 this.Disks = StorageManager.GetDisks();
             } catch (Exception ex) {
-                this.SetStatus("Cannot read disks: " + ex.Message, true);
+                this.SetStatus((operationResult == null ? "" : operationResult + " ") + "Cannot read disks: " + ex.Message, true);
                 return;
             } finally {
                 this.Cursor = Cursors.Default;
             }
 
+            var target = FindSelection(this.Disks, this.RequestedDisk.Number, this.RequestedDisk.Image);
             this.DiskList.BeginUpdate();
             this.DiskList.Items.Clear();
             foreach (var disk in this.Disks) {
@@ -148,19 +161,20 @@ namespace VhdAttach.Storage {
                 if (disk.IsProtected) { item.ForeColor = Ui.Muted; }
                 if (disk.IsVirtual) { item.ForeColor = Ui.Accent; }
                 this.DiskList.Items.Add(item);
-                if (disk.Number == selectedNumber) { item.Selected = true; }
+                if (disk == target) { item.Selected = true; }
             }
             AutoSizeColumns(this.DiskList);
             this.DiskList.EndUpdate();
-            if ((this.DiskList.SelectedItems.Count == 0) && (this.DiskList.Items.Count > 0)) {
-                var firstVirtual = this.DiskList.Items.Cast<ListViewItem>().FirstOrDefault(i => ((DiskInfo)i.Tag).IsVirtual);
-                (firstVirtual ?? this.DiskList.Items[0]).Selected = true;
+            if (this.RequestedDisk.Number != null && this.SelectedDisk == null) {
+                operationResult = (operationResult == null ? "" : operationResult + " ") +
+                    "Could not match the requested disk. Refresh or select a disk to continue.";
+                failed = true;
             }
-            this.LoadPartitions();
-            this.SetStatus(string.Format(CultureInfo.CurrentCulture, "{0} disk(s), {1} virtual.", this.Disks.Count, this.Disks.Count(d => d.IsVirtual)), false);
+            this.SetStatus(operationResult ?? string.Format(CultureInfo.CurrentCulture, "{0} disk(s), {1} virtual.", this.Disks.Count, this.Disks.Count(d => d.IsVirtual)), failed);
+            this.LoadPartitions(operationResult);
         }
 
-        private void LoadPartitions() {
+        private void LoadPartitions(string operationResult = null) {
             var disk = this.SelectedDisk;
             this.PartitionList.BeginUpdate();
             this.PartitionList.Items.Clear();
@@ -194,7 +208,7 @@ namespace VhdAttach.Storage {
                     }
                 }
             } catch (Exception ex) {
-                this.SetStatus("Cannot read partitions: " + ex.Message, true);
+                this.SetStatus((operationResult == null ? "" : operationResult + " ") + "Cannot read partitions: " + ex.Message, true);
             }
             AutoSizeColumns(this.PartitionList);
             this.PartitionList.EndUpdate();
@@ -275,9 +289,9 @@ namespace VhdAttach.Storage {
             Add("Format…", (s, e) => this.Format());
             Add(partition?.IsActive == true ? "Mark inactive" : "Mark active (MBR boot)", (s, e) => this.RunPartition("Active flag", (d, p) => StorageManager.SetPartitionAttributes(d, p, isActive: !p.IsActive), "Active", (!partition.IsActive).ToString().ToLowerInvariant()), disk?.PartitionStyle == PartitionStyle.Mbr);
             items.Add(new ToolStripSeparator());
-            Add("Retrim free space (before compact)", (s, e) => this.RunPartition("Retrim", (d, p) => StorageManager.RetrimVolume(p), "Retrim"), hasVolume, needsEdit: false);
-            Add("Check file system (scan)", (s, e) => this.RunPartition("Scan", (d, p) => this.SetStatusFromThread(StorageManager.RepairVolume(p, false)), "Scan"), hasVolume, needsEdit: false);
-            Add("Repair file system (spot fix)", (s, e) => this.RunPartition("Spot fix", (d, p) => this.SetStatusFromThread(StorageManager.RepairVolume(p, true)), "SpotFix"), hasVolume);
+            Add("Retrim free space (before compact)", (s, e) => this.RunPartition("Retrim", StorageManager.RetrimVolume, "Retrim"), hasVolume);
+            Add("Check file system (scan)", (s, e) => this.Repair(false), hasVolume, needsEdit: false);
+            Add("Repair file system (spot fix)", (s, e) => this.Repair(true), hasVolume);
             items.Add(new ToolStripSeparator());
             var delete = Add("Delete partition…", (s, e) => this.DeletePartition());
             delete.ForeColor = Ui.Danger;
@@ -322,10 +336,7 @@ namespace VhdAttach.Storage {
 
         private void Clean() {
             var disk = this.SelectedDisk;
-            var label = disk.ToString();
-            using (var frm = new PromptForm("Clean disk", string.Format(CultureInfo.CurrentCulture, "All partitions and data on {0} ({1}, {2}) will be removed. This cannot be undone.", label, disk.IsVirtual ? disk.Location : disk.FriendlyName, Ui.FormatSize(disk.Size)), StorageManager.Describe("Clean", disk), destructive: true).RequireTyping(label)) {
-                if (frm.ShowDialog(this) != DialogResult.OK) { return; }
-            }
+            if (!this.Confirm(disk, "Clean disk", $"All partitions and data on {disk} will be removed. This cannot be undone.", "Clean")) { return; }
             this.Execute("Clean", () => StorageManager.CleanDisk(disk));
         }
 
@@ -346,8 +357,8 @@ namespace VhdAttach.Storage {
                 if (fs == "(none)") { fs = null; }
                 var label = frm.GetText("label");
                 var letter = frm.GetCheck("letter");
-                var args = ((size > 0) ? "-Size " + size.ToString(CultureInfo.InvariantCulture) : "-UseMaximumSize") + (letter ? " -AssignDriveLetter" : "") + ((fs != null) ? " | Format-Volume -FileSystem " + fs + " -NewFileSystemLabel '" + label + "'" : "");
-                if (!this.Confirm("Create partition", "Create the partition now?", StorageManager.Describe("CreatePartition", disk, null, args))) { return; }
+                var args = ((size > 0) ? "-Size " + size.ToString(CultureInfo.InvariantCulture) : "-UseMaximumSize") + (letter ? " -AssignDriveLetter" : "") + ((fs != null) ? " | Format-Volume " + FormatArguments(fs, label, quick: true) : "");
+                if (!this.Confirm(disk, "Create partition", "Create the partition now?", "CreatePartition", argument: args)) { return; }
                 this.Execute("Create partition", () => StorageManager.CreatePartition(disk, size, letter, fs, label));
             }
         }
@@ -357,28 +368,30 @@ namespace VhdAttach.Storage {
             var partition = this.SelectedPartition;
             var label = "Partition " + partition.PartitionNumber.ToString(CultureInfo.InvariantCulture);
             var used = (partition.VolumeSize.HasValue && partition.VolumeFree.HasValue) ? Ui.FormatSize(partition.VolumeSize.Value - partition.VolumeFree.Value) + " of data" : "all of its data";
-            using (var frm = new PromptForm("Delete partition", string.Format(CultureInfo.CurrentCulture, "{0} ({1}) on {2} ({3}, {4}) and {5} will be deleted. This cannot be undone.", label, partition.DisplayName, disk, partition.Label ?? partition.Type, Ui.FormatSize(partition.Size), used), StorageManager.Describe("Delete", disk, partition), destructive: true).RequireTyping(label)) {
-                if (frm.ShowDialog(this) != DialogResult.OK) { return; }
-            }
+            var message = $"{label} ({partition.DisplayName}) on {disk} ({partition.Label ?? partition.Type}, {Ui.FormatSize(partition.Size)}) and {used} will be deleted. This cannot be undone.";
+            if (!this.Confirm(disk, "Delete partition", message, "Delete", partition)) { return; }
             this.Execute("Delete partition", () => StorageManager.DeletePartition(disk, partition));
         }
 
         private void Format() {
             var disk = this.SelectedDisk;
             var partition = this.SelectedPartition;
-            using (var frm = new PromptForm("Format", string.Format(CultureInfo.CurrentCulture, "Format partition {0} on {1}. All data on it will be erased.", partition.PartitionNumber, disk), null, destructive: true)
+            using (var frm = new PromptForm("Format options", $"Choose settings for {partition} ({partition.DisplayName}) on {disk}. You can review the change before formatting.")
                 .AddChoice("fs", "File system:", new[] { "NTFS", "ReFS", "exFAT", "FAT32" }, partition.FileSystem ?? "NTFS")
                 .AddText("label", "Volume label:", partition.Label ?? "")
-                .AddCheck("quick", "Quick format", true)
-                .RequireTyping("Format")) {
+                .AddCheck("quick", "Quick format", true)) {
                 if (frm.ShowDialog(this) != DialogResult.OK) { return; }
                 var fs = frm.GetText("fs");
                 var label = frm.GetText("label");
                 var quick = frm.GetCheck("quick");
-                this.SetStatus(StorageManager.Describe("Format", disk, partition, "-FileSystem " + fs + " -NewFileSystemLabel '" + label + "'" + (quick ? "" : " -Full")), false);
+                var message = $"{(quick ? "Quick" : "Full")} format of {partition} ({partition.DisplayName}, {Ui.FormatSize(partition.Size)}) on {disk} as {fs} will erase all data on that partition. This cannot be undone.";
+                if (!this.Confirm(disk, "Format", message, "Format", partition, FormatArguments(fs, label, quick))) { return; }
                 this.Execute("Format", () => StorageManager.FormatPartition(disk, partition, fs, label, quick));
             }
         }
+
+        internal static string FormatArguments(string fileSystem, string label, bool quick) =>
+            "-FileSystem " + fileSystem + " -NewFileSystemLabel '" + label.Replace("'", "''") + "'" + (quick ? "" : " -Full");
 
         private void ResizePartition() {
             var disk = this.SelectedDisk;
@@ -406,7 +419,7 @@ namespace VhdAttach.Storage {
                     Medo.MessageBox.ShowWarning(this, string.Format(CultureInfo.CurrentCulture, "Size must be between {0} and {1}.", Ui.FormatSize(range.Min), Ui.FormatSize(range.Max)));
                     return;
                 }
-                if (!this.Confirm("Resize partition", string.Format(CultureInfo.CurrentCulture, "Resize partition {0} to {1}?", partition.PartitionNumber, Ui.FormatSize(size)), StorageManager.Describe("Resize", disk, partition, size.ToString(CultureInfo.InvariantCulture)))) { return; }
+                if (!this.Confirm(disk, "Resize partition", $"Resize {partition} to {Ui.FormatSize(size)}?", "Resize", partition, size.ToString(CultureInfo.InvariantCulture))) { return; }
                 this.Execute("Resize", () => StorageManager.ResizePartition(disk, partition, size));
             }
         }
@@ -434,7 +447,7 @@ namespace VhdAttach.Storage {
         private void Run(string title, Action<DiskInfo> action, string operation, string argument = null) {
             var disk = this.SelectedDisk;
             if (disk == null) { return; }
-            if (!this.Confirm(title, string.Format(CultureInfo.CurrentCulture, "{0}: {1}?", title, disk), StorageManager.Describe(operation, disk, null, argument))) { return; }
+            if (!this.Confirm(disk, title, $"{title} on {disk}?", operation, argument: argument)) { return; }
             this.Execute(title, () => action(disk));
         }
 
@@ -442,21 +455,54 @@ namespace VhdAttach.Storage {
             var disk = this.SelectedDisk;
             var partition = this.SelectedPartition;
             if ((disk == null) || (partition == null)) { return; }
-            if (!this.Confirm(title, string.Format(CultureInfo.CurrentCulture, "{0}: partition {1} on {2}?", title, partition.PartitionNumber, disk), StorageManager.Describe(operation, disk, partition, argument))) { return; }
+            if (!this.Confirm(disk, title, $"{title} on {partition} of {disk}?", operation, partition, argument)) { return; }
             this.Execute(title, () => action(disk, partition));
         }
 
-        private bool Confirm(string title, string message, string command) {
+        private void Repair(bool fix) {
             var disk = this.SelectedDisk;
-            var physical = (disk != null) && !disk.IsVirtual;
-            if (physical) { message = "⚠ PHYSICAL DISK: " + (disk.FriendlyName ?? "") + " " + (disk.SerialNumber ?? "") + "\n\n" + message; }
-            using (var frm = new PromptForm(title, message, command, destructive: physical)) {
-                if (physical) { frm.RequireTyping(disk.ToString()); }
-                return frm.ShowDialog(this) == DialogResult.OK;
-            }
+            var partition = this.SelectedPartition;
+            if (disk == null || partition == null) { return; }
+            var title = fix ? "Spot fix" : "Scan";
+            if (!this.Confirm(disk, title, $"{title} on {partition} of {disk}?", fix ? "SpotFix" : "Scan", partition)) { return; }
+            this.Execute(title, () => StorageManager.RepairVolume(disk, partition, fix));
         }
 
-        private async void Execute(string title, Action action) {
+        internal static (string Message, string Command, string Required) Confirmation(
+            DiskInfo disk, string message, string operation, PartitionInfo partition = null, string argument = null) {
+            var command = StorageManager.Describe(operation, disk, partition, argument);
+            if (!disk.IsVirtual) {
+                var model = string.IsNullOrWhiteSpace(disk.Model) ? disk.FriendlyName : disk.Model;
+                if (string.IsNullOrWhiteSpace(model)) { model = "Unavailable"; }
+                var serial = string.IsNullOrWhiteSpace(disk.SerialNumber) ? "Unavailable" : disk.SerialNumber;
+                var identity = $"⚠ PHYSICAL DISK  •  {disk}  •  {Ui.FormatSize(disk.Size)}\nModel  {model}\nSerial number  {serial}";
+                return (identity + "\n\n" + message, command, disk.ToString());
+            }
+            var required = operation switch {
+                "Clean" => disk.ToString(),
+                "Delete" => partition.ToString(),
+                "Format" => "Format",
+                _ => null,
+            };
+            if (required != null) { message = $"{disk.Location} ({Ui.FormatSize(disk.Size)})\n\n{message}"; }
+            return (message, command, required);
+        }
+
+        internal static bool AllowsOperation(DiskInfo disk, string operation, bool physicalUnlocked) =>
+            disk.IsVirtual || physicalUnlocked || operation == "Scan";
+
+        private bool Confirm(DiskInfo disk, string title, string message, string operation, PartitionInfo partition = null, string argument = null) {
+            if (disk != this.SelectedDisk || (partition != null && partition != this.SelectedPartition)) { return false; }
+            if (!AllowsOperation(disk, operation, this.UnlockPhysicalButton.Checked)) { return false; }
+            var prompt = Confirmation(disk, message, operation, partition, argument);
+            using var frm = new PromptForm(title, prompt.Message, prompt.Command, destructive: prompt.Required != null);
+            if (prompt.Required != null) { frm.RequireTyping(prompt.Required); }
+            return frm.ShowDialog(this) == DialogResult.OK;
+        }
+
+        private void Execute(string title, Action action) => this.Execute(title, () => { action(); return null; });
+
+        private async void Execute(string title, Func<string> action) {
             if (this.IsBusy) { return; }
             if (!Ui.IsElevated) {
                 if (Medo.MessageBox.ShowQuestion(this, "Changing disks requires administrator rights.\n\nRestart Disk Manager as administrator?", MessageBoxButtons.YesNo) == DialogResult.Yes) {
@@ -473,13 +519,17 @@ namespace VhdAttach.Storage {
             this.DiskList.Enabled = false;
             this.PartitionList.Enabled = false;
             this.SetStatus(title + "…", false);
+            string outcome = null;
+            bool failed = false;
             try {
                 VhdAttachCommon.AuditLog.Started("Disk Manager: " + title, target);
-                await Task.Run(action);
-                VhdAttachCommon.AuditLog.Succeeded("Disk Manager: " + title, target);
-                if (this.StatusText.Text == title + "…") { this.SetStatus(title + " completed.", false); } //keep messages set by the action (e.g. scan results)
+                var result = await Task.Run(action);
+                VhdAttachCommon.AuditLog.Succeeded("Disk Manager: " + title, target, result);
+                outcome = result == null ? title + " completed." : title + " — " + result;
             } catch (Exception ex) {
                 VhdAttachCommon.AuditLog.Failed("Disk Manager: " + title, target, ex);
+                failed = true;
+                outcome = title + " failed. " + ex.Message;
                 this.ShowError(title, ex);
             } finally {
                 this.IsBusy = false;
@@ -487,12 +537,8 @@ namespace VhdAttach.Storage {
                 this.Tools.Enabled = true;
                 this.DiskList.Enabled = true;
                 this.PartitionList.Enabled = true;
-                this.RefreshAll();
+                this.RefreshAll(outcome, failed);
             }
-        }
-
-        private void SetStatusFromThread(string text) {
-            this.BeginInvoke((Action)(() => this.SetStatus(text, false)));
         }
 
         private void ShowError(string title, Exception ex) {
@@ -509,7 +555,14 @@ namespace VhdAttach.Storage {
         }
 
         private void Elevate_Click(object sender, EventArgs e) {
-            var args = "/DiskManager" + ((this.SelectedDisk != null) ? " /Disk=" + this.SelectedDisk.Number.ToString(CultureInfo.InvariantCulture) : "");
+            var (number, image) = this.CurrentTarget;
+            if (image?.Contains('"') == true) {
+                this.SetStatus("The disk image path is invalid. Refresh and check the selection.", true);
+                return;
+            }
+            var args = "/DiskManager";
+            if (number != null) { args += " /Disk=" + number.Value.ToString(CultureInfo.InvariantCulture); }
+            if (image != null) { args += " /DiskImage=" + Ui.Quote(image); }
             if (Ui.RunElevated(args, wait: false)) { this.Close(); }
         }
 

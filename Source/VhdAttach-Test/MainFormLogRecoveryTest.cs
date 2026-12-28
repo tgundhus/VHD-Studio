@@ -44,14 +44,14 @@ namespace VhdAttachTest {
 
                     // Use an in-memory startup list. No service command or real registration is needed.
                     foreach (var readOnly in new[] { true, false }) {
-                        Invoke(form, "UpdateAutoMountMenu", (object)new[] { new FileWithOptions(path) { ReadOnly = readOnly } });
+                        Invoke(form, "UpdateAutoMountMenu", new FileWithOptions(path) { ReadOnly = readOnly }, null);
                         Assert.IsTrue(Field<ToolStripItem>(form, "mnuAutomount").Enabled);
                         Assert.AreEqual(true, Field<ToolStripItem>(form, "mnuAutomount").Tag);
                         Assert.IsTrue(Field<ToolStripItem>(form, "mnuAutomountDisable").Enabled);
                         Assert.IsFalse(Field<ToolStripItem>(form, "mnuAutomountNormal").Enabled);
                         Assert.IsFalse(Field<ToolStripItem>(form, "mnuAutomountReadonly").Enabled);
                     }
-                    Invoke(form, "UpdateAutoMountMenu", (object)Array.Empty<FileWithOptions>());
+                    Invoke(form, "UpdateAutoMountMenu", null, null);
                     Assert.IsFalse(Field<ToolStripItem>(form, "mnuAutomount").Enabled);
                     Assert.IsNull(Field<ToolStripItem>(form, "mnuAutomount").Tag);
 
@@ -125,7 +125,9 @@ namespace VhdAttachTest {
         }
 
         private static T Field<T>(MainForm form, string name) => (T)typeof(MainForm).GetField(name, PrivateInstance).GetValue(form);
-        private static void Invoke(MainForm form, string name, params object[] arguments) =>
-            typeof(MainForm).GetMethod(name, PrivateInstance).Invoke(form, arguments);
+        private static void Invoke(MainForm form, string name, params object[] arguments) {
+            var result = typeof(MainForm).GetMethod(name, PrivateInstance).Invoke(form, arguments);
+            MainFormRefreshTest.Wait(result as System.Threading.Tasks.Task ?? form.RefreshTask);
+        }
     }
 }

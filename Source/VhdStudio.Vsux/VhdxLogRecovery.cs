@@ -21,6 +21,16 @@ public static class VhdxLogRecovery {
     private static readonly Guid BatRegion = new("2DC27766-F623-4200-9D64-115E9BFD4A08");
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>Validate the standalone source under the copy worker's read lock, without opening the virtual disk.</summary>
+    public static void RequirePendingCopySource(string imagePath) {
+        var path = ImagePath(imagePath);
+        using var image = SignatureFile.Open(path, allowDamagedSignature: true, allowPendingLog: true, exclusive: false, readOnly: true);
+        if (!VsuxOperations.IsVsuxPath(path) && !image.HasNormalSignature) {
+            throw new InvalidDataException("An ordinary VHDX recovery source must have its normal VHDX signature.");
+        }
+        if (!image.NeedsLogReplay) { throw new IOException("The original image no longer has a pending log. No recovery copy was changed."); }
+    }
+
     public static MetadataRecoveryInfo Inspect(string imagePath) {
         var path = ImagePath(imagePath);
         using var image = OpenReadOnly(path);

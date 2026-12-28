@@ -8,4 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyOriginatorKeyFile>..\VhdAttach\Properties\App.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\VhdAttach-Service\VolumeUsage.cs" Link="Shared\VolumeUsage.cs" />
+  </ItemGroup>
 </Project>

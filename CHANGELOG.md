@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.4.0
 
 ### Safety and reliability
 - Disk Manager distinguishes repair results from provider errors, preserves the outcome
@@ -26,6 +26,8 @@
   Optional daily tasks support backup and compact.
 - Find pending requests by path, review both source and destination and reconcile a
   checked outcome from the CLI without replaying the original request.
+- If maintenance stops after a backup passes verification, the result retains the
+  SHA-256 checksum so you can check the copy independently.
 
 ## 5.3.0
 

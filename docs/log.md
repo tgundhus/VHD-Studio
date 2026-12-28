@@ -264,9 +264,11 @@ Read this when you want to know what changed in the documentation and when. Appe
   [automation guide](product/automation.md) for verified detach, copy recovery,
   startup retries, maintenance safeguards, scheduling and interrupted operations.
 - Updated the [proposal](PROPOSAL.md), [README](../README.md), [website and FAQ](../site/index.html)
-  and [unreleased changes](../CHANGELOG.md#unreleased) for the desktop tools, storage
+  and [5.4.0 changes](../CHANGELOG.md#540) for the desktop tools, storage
   checks, startup editor, installer behavior and automation commands.
 - Documented the fast regression filter and hosted installer checks in [BUILD.md](../BUILD.md).
 - Clarified dashboard identity checks and workspace reservations in [data safety](SAFETY.md).
   Updated the [automation guide](product/automation.md) for pending requests across roots,
   dependency scans after relocation and the FAT32 backup limit.
+- Prepared the [5.4.0 release notes](../CHANGELOG.md#540), including how to verify
+  a completed backup after an interrupted maintenance operation.

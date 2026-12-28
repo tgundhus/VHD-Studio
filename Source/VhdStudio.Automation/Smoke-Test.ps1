@@ -71,7 +71,7 @@ try {
     if ($pinned.Preview.expectedSelection -ne $pin -or !$pinned.Preview.dryRun) { throw 'Scheduled run lost its pinned selection.' }
     $refused = $false
     try { & $schedule @task -Operation Backup -Preview } catch { $refused = $_.Exception.Message -like 'Maintenance preflight failed.*' }
-    if (!$refused -or (Test-Path -LiteralPath (Join-Path $scratch '.vhdstudio-operations'))) {
+    if (!$refused -or $LASTEXITCODE -ne 1 -or (Test-Path -LiteralPath (Join-Path $scratch '.vhdstudio-operations'))) {
         throw 'Missing scheduled image must fail preview without creating a journal.'
     }
     $capabilities = Invoke-Cli @('capabilities')
@@ -150,3 +150,6 @@ try {
     if (!$resolvedScratch.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or !([IO.Path]::GetFileName($resolvedScratch).StartsWith('VhdStudioAutomationSmoke-', [StringComparison]::Ordinal))) { throw 'Unsafe scratch cleanup path.' }
     Remove-Item -LiteralPath $resolvedScratch -Recurse -Force
 }
+
+# GitHub Actions propagates the native exit code from the expected preflight failure.
+exit 0
